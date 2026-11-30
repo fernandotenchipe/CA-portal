@@ -1,4 +1,5 @@
 import type { AuthenticatedUser } from "./auth.js";
+import type { HandoffInput } from "../modules/documentos/fisica-validation.js";
 
 export interface ClienteRecord {
   id: string;
@@ -21,6 +22,9 @@ export interface UnidadRecord {
   modelo: string | null;
   anio: number | null;
   placas: string | null;
+  tipo_camion: string | null;
+  color: string | null;
+  chasis: string | null;
   activo: boolean;
   creado_en: Date | string;
   actualizado_en: Date | string;
@@ -76,6 +80,30 @@ export interface DocumentoCortoRecord {
   creado_en: Date | string;
   actualizado_en: Date | string;
   cancelado_en: Date | string | null;
+  recepcion?: Record<string, unknown> | null;
+  inventario?: Record<string, unknown> | null;
+  aceptaciones?: Record<string, unknown>[];
+  evidencias?: Record<string, unknown>[];
+}
+
+export interface FisicaModuleContract {
+  getReception(documentId: string): Promise<Record<string, unknown> | null>;
+  updateReception(documentId: string, input: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown> | null>;
+  getInventory(documentId: string): Promise<Record<string, unknown> | null>;
+  createInventory(documentId: string, input: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  getChecklists(): Promise<Record<string, unknown>[]>;
+  getInventoryStates(): Promise<Record<string, unknown>[]>;
+  updateInventoryElement(documentId: string, elementId: string, input: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown> | null>;
+  addInventoryElement(documentId: string, input: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  listAcceptances(documentId: string): Promise<Record<string, unknown>[]>;
+  createAcceptance(documentId: string, input: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  listEvidence(documentId: string): Promise<Record<string, unknown>[]>;
+  requestEvidenceUpload(documentId: string, input: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  confirmEvidence(documentId: string, evidenceId: string, ticket: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  createEvidenceDownload(documentId: string, evidenceId: string): Promise<Record<string, unknown>>;
+  deleteEvidence(documentId: string, evidenceId: string, actor: AuthenticatedUser): Promise<Record<string, unknown> | null>;
+  parseHandoff(input: unknown): HandoffInput;
+  parseFinalizeInput(input: unknown): HandoffInput | undefined;
 }
 
 export interface TrabajoRecord {
@@ -110,7 +138,7 @@ export interface DocumentoModuleContract {
   getById(id: string): Promise<DocumentoCortoRecord | null>;
   create(input: unknown, actor: AuthenticatedUser): Promise<DocumentoCortoRecord>;
   update(id: string, input: unknown, actor: AuthenticatedUser): Promise<DocumentoCortoRecord | null>;
-  finalize(id: string, actor: AuthenticatedUser): Promise<DocumentoCortoRecord | null>;
+  finalize(id: string, actor: AuthenticatedUser, handoff?: HandoffInput): Promise<DocumentoCortoRecord | null>;
 }
 
 export interface TrabajoModuleContract {

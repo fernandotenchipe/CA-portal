@@ -10,8 +10,8 @@ type SqlConnection = Pick<Pool, "query" | "connect">;
 type UnidadRow = UnidadRecord;
 
 const selectColumns = `u.id, u.cliente_id, c.nombre AS cliente_nombre, u.numero_serie,
-  u.marca, u.modelo, u.anio, u.placas, u.activo, u.creado_en, u.actualizado_en`;
-const editableFields = ["numero_serie", "marca", "modelo", "anio", "placas", "activo"] as const;
+  u.marca, u.modelo, u.anio, u.placas, u.tipo_camion, u.color, u.chasis, u.activo, u.creado_en, u.actualizado_en`;
+const editableFields = ["numero_serie", "marca", "modelo", "anio", "placas", "tipo_camion", "color", "chasis", "activo"] as const;
 type EditableField = (typeof editableFields)[number];
 
 export class UnidadRepository {
@@ -77,10 +77,10 @@ export class UnidadRepository {
       }
       await this.assertSerialAvailable(client, input.numero_serie);
       const result = await client.query<UnidadRow>(
-        `INSERT INTO public.unidades (cliente_id, numero_serie, marca, modelo, anio, placas, activo)
-         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7)
-         RETURNING id, cliente_id, numero_serie, marca, modelo, anio, placas, activo, creado_en, actualizado_en`,
-        [input.cliente_id, input.numero_serie, input.marca ?? null, input.modelo ?? null, input.anio ?? null, input.placas ?? null, input.activo ?? true],
+        `INSERT INTO public.unidades (cliente_id, numero_serie, marca, modelo, anio, placas, tipo_camion, color, chasis, activo)
+         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id, cliente_id, numero_serie, marca, modelo, anio, placas, tipo_camion, color, chasis, activo, creado_en, actualizado_en`,
+        [input.cliente_id, input.numero_serie, input.marca ?? null, input.modelo ?? null, input.anio ?? null, input.placas ?? null, input.tipo_camion ?? null, input.color ?? null, input.chasis ?? null, input.activo ?? true],
       );
       const unit = result.rows[0];
       const customerName = await client.query<{ nombre: string }>(
@@ -115,7 +115,7 @@ export class UnidadRepository {
       const result = await client.query<Omit<UnidadRow, "cliente_nombre">>(
         `UPDATE public.unidades SET ${assignments.join(", ")}, actualizado_en = clock_timestamp()
          WHERE id = $${values.length}::uuid
-         RETURNING id, cliente_id, numero_serie, marca, modelo, anio, placas, activo, creado_en, actualizado_en`,
+         RETURNING id, cliente_id, numero_serie, marca, modelo, anio, placas, tipo_camion, color, chasis, activo, creado_en, actualizado_en`,
         values,
       );
       const updated = result.rows[0];

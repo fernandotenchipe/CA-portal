@@ -29,7 +29,13 @@ function modules() {
     async update(id, input, user) { calls.push(["works.update", id, input, user.id]); return { ...workRow, ...input }; },
     async finalize(id, user) { calls.push(["works.finalize", id, user.id]); return { ...workRow, estado: "finalizado", finalizado_en: new Date(1) }; },
   };
-  return { calls, documentos: new DocumentosModule(docsRepo), trabajos: new TrabajosModule(jobsRepo) };
+  const fisica = {
+    async getInventory() { return null; },
+    async listAcceptances() { return []; },
+    async listEvidence() { return []; },
+    parseFinalizeInput() { return undefined; },
+  };
+  return { calls, documentos: new DocumentosModule(docsRepo), trabajos: new TrabajosModule(jobsRepo), fisica };
 }
 
 function authService() {

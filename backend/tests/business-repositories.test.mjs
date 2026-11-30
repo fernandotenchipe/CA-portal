@@ -79,7 +79,7 @@ describe("Business repositories use actor transactions", () => {
   it("creates a unit linked to an existing client and sets the actor before the insert", async () => {
     const unitRow = {
       id: unitId, cliente_id: clientId, numero_serie: "CA901", marca: null, modelo: null,
-      anio: null, placas: null, activo: true, creado_en: new Date(0), actualizado_en: new Date(0),
+      anio: null, placas: null, tipo_camion: "Torton", color: "Blanco", chasis: "CH-1", activo: true, creado_en: new Date(0), actualizado_en: new Date(0),
     };
     const pool = poolWithHandler((sql) => {
       if (sql.includes("SELECT id FROM public.clientes")) return { rows: [{ id: clientId }] };
@@ -88,8 +88,9 @@ describe("Business repositories use actor transactions", () => {
       if (sql.includes("SELECT nombre FROM public.clientes")) return { rows: [{ nombre: "Cliente Uno" }] };
       return { rows: [] };
     });
-    const result = await new UnidadRepository(pool).create({ cliente_id: clientId, numero_serie: "CA901" }, actor);
+    const result = await new UnidadRepository(pool).create({ cliente_id: clientId, numero_serie: "CA901", tipo_camion: "Torton", color: "Blanco", chasis: "CH-1" }, actor);
     assert.equal(result.cliente_nombre, "Cliente Uno");
+    assert.match(pool.log.find(({ sql }) => sql.includes("INSERT INTO public.unidades")).sql, /tipo_camion, color, chasis/);
     const actorIndex = pool.log.findIndex((entry) => entry.sql.includes("set_config('app.actor_tipo'"));
     const insertIndex = pool.log.findIndex((entry) => entry.sql.includes("INSERT INTO public.unidades"));
     assert.ok(actorIndex >= 0 && actorIndex < insertIndex);

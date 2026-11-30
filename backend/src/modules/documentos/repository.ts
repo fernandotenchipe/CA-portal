@@ -5,6 +5,7 @@ import { getDatabasePool } from "../../services/database.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import type { DocumentoCortoRecord, DocumentoListFilters, Page } from "../../types/business.js";
 import type { DocumentoCreateInput, DocumentoUpdateInput } from "../../validations/index.js";
+import type { InventoryElementInput, InventoryCreateInput, ReceptionInput, HandoffInput } from "./fisica-validation.js";
 
 type SqlConnection = Pick<Pool, "query" | "connect">;
 type SqlExecutor = Pick<PoolClient, "query">;
@@ -13,10 +14,11 @@ type DocumentoRow = DocumentoCortoRecord;
 const selectColumns = `d.id, d.folio_fisico, d.folio_fisico_normalizado, d.unidad_id,
   u.cliente_id, c.nombre AS cliente_nombre, u.numero_serie, d.estado_trabajo,
   d.finalizado_en, d.observaciones, d.fecha_documento, d.creado_en,
-  d.actualizado_en, d.cancelado_en`;
+  d.actualizado_en, d.cancelado_en, CASE WHEN r.id IS NULL THEN NULL ELSE to_jsonb(r) - 'id' - 'documento_corto_id' - 'recibido_por_usuario_id' - 'persona_entrega_usuario_id' - 'persona_recibe_vehiculo_usuario_id' END AS recepcion`;
 const joinSql = `FROM public.documentos_cortos d
   JOIN public.unidades u ON u.id = d.unidad_id
-  JOIN public.clientes c ON c.id = u.cliente_id`;
+  JOIN public.clientes c ON c.id = u.cliente_id
+  LEFT JOIN public.documentos_cortos_recepcion r ON r.documento_corto_id = d.id`;
 const editableFields = ["folio_fisico", "unidad_id", "observaciones", "fecha_documento"] as const;
 
 export class DocumentoRepository {
@@ -68,6 +70,8 @@ export class DocumentoRepository {
          VALUES ($1, $2::uuid, $3, $4::date, $5::uuid) RETURNING id`,
         [input.folio_fisico, input.unidad_id, input.observaciones ?? null, input.fecha_documento ?? null, actor.id],
       );
+      if (input.recepcion) await this.writeReception(client, inserted.rows[0].id, input.recepcion, false);
+      if (input.inventario) await this.writeInventory(client, inserted.rows[0].id, input.inventario);
       const created = await this.getByIdOn(client, inserted.rows[0].id);
       if (!created) throw new Error("La hoja insertada no pudo consultarse dentro de su transacción.");
       return created;
@@ -108,7 +112,7 @@ export class DocumentoRepository {
     }, pool);
   }
 
-  async finalize(id: string, actor: AuthenticatedUser): Promise<DocumentoCortoRecord | null> {
+  async finalize(id: string, actor: AuthenticatedUser, handoff?: HandoffInput): Promise<DocumentoCortoRecord | null> {
     const pool = this.pool();
     return withActorTransaction(actor, async (client) => {
       const current = await client.query<DocumentoRow>(
@@ -117,13 +121,113 @@ export class DocumentoRepository {
       const document = current.rows[0];
       if (!document) return null;
       if (document.cancelado_en !== null) throw new HttpError(409, "No se puede finalizar una hoja cancelada.", "document_canceled");
-      if (document.estado_trabajo === "finalizado") return document;
+      if (document.estado_trabajo === "finalizado") {
+        if (handoff && Object.keys(handoff).length && !await this.handoffMatches(client, id, handoff)) {
+          throw new HttpError(409, "La hoja ya está finalizada y sus datos de entrega no se pueden cambiar.", "document_read_only");
+        }
+        return document;
+      }
+      if (handoff && Object.keys(handoff).length) await this.writeReception(client, id, handoff, true);
       await client.query(
         "UPDATE public.documentos_cortos SET estado_trabajo = 'finalizado', actualizado_en = clock_timestamp() WHERE id = $1::uuid",
         [id],
       );
       return this.getByIdOn(client, id);
     }, pool);
+  }
+
+  private async writeReception(executor: SqlExecutor, id: string, input: ReceptionInput | HandoffInput, isHandoff: boolean): Promise<void> {
+    // A first reception snapshots the validated current masters exactly once.
+    await executor.query(`INSERT INTO public.documentos_cortos_recepcion (
+      documento_corto_id, cliente_id_snapshot, cliente_nombre_snapshot, cliente_telefono_snapshot, cliente_correo_snapshot,
+      tipo_camion_snapshot, marca_snapshot, modelo_snapshot, anio_snapshot, numero_serie_snapshot, placas_snapshot, color_snapshot, chasis_snapshot
+    ) SELECT d.id, c.id, c.nombre, c.telefono, c.correo, u.tipo_camion, u.marca, u.modelo, u.anio, u.numero_serie, u.placas, u.color, u.chasis
+      FROM public.documentos_cortos d JOIN public.unidades u ON u.id=d.unidad_id
+      JOIN public.clientes c ON c.id=u.cliente_id WHERE d.id=$1::uuid
+    ON CONFLICT (documento_corto_id) DO NOTHING`, [id]);
+    if (isHandoff) {
+      const handoff = input as HandoffInput;
+      const assignments: string[] = [];
+      const values: unknown[] = [];
+      const add = (column: string, value: unknown, cast = "") => { values.push(value); assignments.push(`${column}=$${values.length}${cast}`); };
+      if (handoff.persona_entrega) {
+        if (Object.hasOwn(handoff.persona_entrega, "usuario_id")) add("persona_entrega_usuario_id", handoff.persona_entrega.usuario_id ?? null, "::uuid");
+        if (Object.hasOwn(handoff.persona_entrega, "nombre")) add("persona_entrega_nombre", handoff.persona_entrega.nombre ?? null);
+      }
+      if (handoff.persona_recibe_vehiculo) {
+        if (Object.hasOwn(handoff.persona_recibe_vehiculo, "usuario_id")) add("persona_recibe_vehiculo_usuario_id", handoff.persona_recibe_vehiculo.usuario_id ?? null, "::uuid");
+        if (Object.hasOwn(handoff.persona_recibe_vehiculo, "nombre")) add("persona_recibe_vehiculo_nombre", handoff.persona_recibe_vehiculo.nombre ?? null);
+      }
+      if (Object.hasOwn(handoff, "observaciones")) add("observaciones_entrega", handoff.observaciones ?? null);
+      if (assignments.length) {
+        values.push(id);
+        await executor.query(`UPDATE public.documentos_cortos_recepcion SET ${assignments.join(", ")}, actualizado_en=clock_timestamp() WHERE documento_corto_id=$${values.length}::uuid`, values);
+      }
+      return;
+    }
+    const rec = input as ReceptionInput;
+    const assignments: string[] = [];
+    const values: unknown[] = [];
+    const add = (column: string, value: unknown, cast = "") => { values.push(value); assignments.push(`${column}=$${values.length}${cast}`); };
+    const scalar: Array<[keyof ReceptionInput, string, string?]> = [
+      ["agencia", "agencia"], ["vendedor", "vendedor"], ["tipo_combustible", "tipo_combustible"],
+      ["nivel_combustible_porcentaje", "nivel_combustible_porcentaje", "::smallint"],
+      ["condiciones_ingreso", "condiciones_ingreso"], ["observaciones_recepcion", "observaciones_recepcion"],
+    ];
+    for (const [key, column, cast] of scalar) if (Object.hasOwn(rec, key)) add(column, rec[key] ?? null, cast ?? "");
+    if (rec.recibido_por) {
+      if (Object.hasOwn(rec.recibido_por, "usuario_id")) add("recibido_por_usuario_id", rec.recibido_por.usuario_id ?? null, "::uuid");
+      if (Object.hasOwn(rec.recibido_por, "nombre")) add("recibido_por_nombre", rec.recibido_por.nombre ?? null);
+    }
+    if (assignments.length) {
+      values.push(id);
+      await executor.query(`UPDATE public.documentos_cortos_recepcion SET ${assignments.join(", ")}, actualizado_en=clock_timestamp() WHERE documento_corto_id=$${values.length}::uuid`, values);
+    }
+  }
+
+  private async handoffMatches(executor: SqlExecutor, id: string, input: HandoffInput): Promise<boolean> {
+    const result = await executor.query<Record<string, unknown>>(`SELECT * FROM public.documentos_cortos_recepcion WHERE documento_corto_id=$1::uuid`, [id]);
+    const row = result.rows[0];
+    // Idempotent body retries are accepted only when explicitly supplied values match.
+    const pairs: Array<[unknown, unknown]> = [];
+    if (input.persona_entrega) {
+      if (Object.hasOwn(input.persona_entrega, "usuario_id")) pairs.push([row?.persona_entrega_usuario_id ?? null, input.persona_entrega.usuario_id ?? null]);
+      if (Object.hasOwn(input.persona_entrega, "nombre")) pairs.push([row?.persona_entrega_nombre ?? null, input.persona_entrega.nombre ?? null]);
+    }
+    if (input.persona_recibe_vehiculo) {
+      if (Object.hasOwn(input.persona_recibe_vehiculo, "usuario_id")) pairs.push([row?.persona_recibe_vehiculo_usuario_id ?? null, input.persona_recibe_vehiculo.usuario_id ?? null]);
+      if (Object.hasOwn(input.persona_recibe_vehiculo, "nombre")) pairs.push([row?.persona_recibe_vehiculo_nombre ?? null, input.persona_recibe_vehiculo.nombre ?? null]);
+    }
+    if (Object.hasOwn(input, "observaciones")) pairs.push([row?.observaciones_entrega ?? null, input.observaciones ?? null]);
+    return pairs.every(([left, right]) => String(left ?? "") === String(right ?? ""));
+  }
+
+  private async writeInventory(executor: SqlExecutor, documentId: string, input: InventoryCreateInput): Promise<void> {
+    const version = await executor.query<{ id: string }>("SELECT id FROM public.inventario_checklist_versiones WHERE id=$1::uuid AND estado='publicada' FOR SHARE", [input.checklist_version_id]);
+    if (!version.rows[0]) throw new HttpError(422, "La versión del checklist no está publicada.", "checklist_not_published");
+    const inventory = await executor.query<{ id: string }>(`INSERT INTO public.documentos_cortos_inventarios (documento_corto_id, checklist_version_id)
+      VALUES ($1::uuid,$2::uuid) RETURNING id`, [documentId, input.checklist_version_id]);
+    const inventoryId = inventory.rows[0].id;
+    await executor.query(`INSERT INTO public.documentos_cortos_inventario_elementos
+      (inventario_id,checklist_version_id,checklist_elemento_id,codigo_snapshot,etiqueta_snapshot)
+      SELECT $1::uuid,$2::uuid,id,codigo,etiqueta FROM public.inventario_checklist_elementos WHERE version_id=$2::uuid`, [inventoryId, input.checklist_version_id]);
+    for (const item of input.elementos) await this.insertInventoryElement(executor, inventoryId, input.checklist_version_id, item);
+  }
+
+  private async insertInventoryElement(executor: SqlExecutor, inventoryId: string, versionId: string, item: InventoryElementInput): Promise<void> {
+    if (item.elemento_adicional) {
+      const state = item.estado_codigo ? await executor.query<{ etiqueta: string }>("SELECT etiqueta FROM public.inventario_estados WHERE codigo=$1", [item.estado_codigo]) : { rows: [] };
+      await executor.query(`INSERT INTO public.documentos_cortos_inventario_elementos
+        (inventario_id, checklist_version_id, codigo_snapshot, etiqueta_snapshot, estado_codigo, estado_etiqueta_snapshot, observaciones)
+        VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7)`, [inventoryId, versionId, item.elemento_adicional.codigo, item.elemento_adicional.etiqueta, item.estado_codigo ?? null, state.rows[0]?.etiqueta ?? null, item.observaciones ?? null]);
+      return;
+    }
+    const element = await executor.query<{ id: string }>("SELECT id FROM public.inventario_checklist_elementos WHERE id=$1::uuid AND version_id=$2::uuid", [item.checklist_elemento_id, versionId]);
+    if (!element.rows[0]) throw new HttpError(422, "El elemento no pertenece a la versión seleccionada.", "checklist_element_mismatch");
+    const state = item.estado_codigo ? await executor.query<{ etiqueta: string }>("SELECT etiqueta FROM public.inventario_estados WHERE codigo=$1", [item.estado_codigo]) : { rows: [] };
+    const updated = await executor.query(`UPDATE public.documentos_cortos_inventario_elementos SET estado_codigo=$1,estado_etiqueta_snapshot=$2,observaciones=$3,actualizado_en=clock_timestamp()
+      WHERE inventario_id=$4::uuid AND checklist_version_id=$5::uuid AND checklist_elemento_id=$6::uuid RETURNING id`, [item.estado_codigo ?? null, state.rows[0]?.etiqueta ?? null, item.observaciones ?? null, inventoryId, versionId, item.checklist_elemento_id]);
+    if (!updated.rows[0]) throw new HttpError(409, "El elemento no pertenece al inventario inicializado.", "checklist_element_mismatch");
   }
 
   private async assertUnitRelation(executor: SqlExecutor, unitId: string, clientId?: string): Promise<void> {

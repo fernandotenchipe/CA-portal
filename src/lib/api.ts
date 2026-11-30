@@ -26,12 +26,98 @@ export interface Unidad {
   modelo: string | null;
   anio: number | null;
   placas: string | null;
+  tipo_camion?: string | null;
+  color?: string | null;
+  chasis?: string | null;
   activo: boolean;
   creado_en: string;
   actualizado_en: string;
 }
 
 export type EstadoTrabajo = "en_construccion" | "finalizado";
+
+export interface RecepcionHoja {
+  agencia: string | null;
+  vendedor: string | null;
+  tipo_combustible: string | null;
+  nivel_combustible_porcentaje: number | null;
+  condiciones_ingreso: string | null;
+  observaciones_recepcion: string | null;
+  recibido_por_nombre: string | null;
+  cliente_nombre_snapshot: string | null;
+  cliente_telefono_snapshot: string | null;
+  cliente_correo_snapshot: string | null;
+  tipo_camion_snapshot: string | null;
+  marca_snapshot: string | null;
+  modelo_snapshot: string | null;
+  anio_snapshot: number | null;
+  numero_serie_snapshot: string | null;
+  placas_snapshot: string | null;
+  color_snapshot: string | null;
+  chasis_snapshot: string | null;
+  persona_entrega_nombre: string | null;
+  persona_recibe_vehiculo_nombre: string | null;
+  fecha_hora_entrega_efectiva: string | null;
+  observaciones_entrega: string | null;
+}
+
+export interface ChecklistItem {
+  id: string;
+  codigo: string;
+  etiqueta: string;
+  orden: number;
+}
+
+export interface ChecklistVersion {
+  id: string;
+  codigo: string;
+  version: number;
+  nombre: string;
+  publicada_en: string;
+  elementos: ChecklistItem[];
+}
+
+export type EstadoInventario = "presente" | "ausente" | "no_aplica";
+
+export interface InventarioItem {
+  id: string;
+  checklist_elemento_id: string | null;
+  codigo_snapshot: string;
+  etiqueta_snapshot: string;
+  estado_codigo: EstadoInventario | null;
+  estado_etiqueta_snapshot: string | null;
+  observaciones: string | null;
+}
+
+export interface InventarioHoja {
+  id: string;
+  documento_corto_id: string;
+  checklist_version_id: string;
+  creado_en: string;
+  elementos: InventarioItem[];
+}
+
+export interface AceptacionHoja {
+  id: string;
+  version_texto: string;
+  texto_aceptado: string;
+  aceptante_nombre: string | null;
+  aceptante_tipo: string | null;
+  firma_archivo_id: string | null;
+  aceptado_en: string;
+}
+
+export interface EvidenciaHoja {
+  archivo_id: string;
+  evidencia_id: string;
+  categoria: "fotografia" | "firma" | "documento";
+  descripcion: string | null;
+  nombre_archivo: string;
+  tipo_contenido: string;
+  tamano_bytes: number;
+  sha256: string;
+  subida_en: string;
+}
 
 export interface DocumentoCorto {
   id: string;
@@ -48,6 +134,10 @@ export interface DocumentoCorto {
   creado_en: string;
   actualizado_en: string;
   cancelado_en: string | null;
+  recepcion?: RecepcionHoja | null;
+  inventario?: InventarioHoja | null;
+  aceptaciones?: AceptacionHoja[];
+  evidencias?: EvidenciaHoja[];
 }
 
 export interface Trabajo {
@@ -420,6 +510,30 @@ export interface CreateDocumentoPayload {
   cliente_id: string;
   observaciones: string | null;
   fecha_documento: string | null;
+  recepcion?: {
+    agencia?: string | null;
+    vendedor?: string | null;
+    combustible?: { tipo?: string | null; nivel_combustible_porcentaje?: number | null };
+    condiciones_ingreso?: string | null;
+    observaciones?: string | null;
+    recibido_por?: { nombre?: string | null };
+  };
+  inventario?: { checklist_version_id: string; elementos: [] };
+}
+
+export interface RecepcionPayload {
+  agencia?: string | null;
+  vendedor?: string | null;
+  combustible?: { tipo?: string | null; nivel_combustible_porcentaje?: number | null };
+  condiciones_ingreso?: string | null;
+  observaciones?: string | null;
+  recibido_por?: { nombre?: string | null };
+}
+
+export interface DatosEntregaPayload {
+  persona_entrega?: { nombre?: string | null };
+  persona_recibe_vehiculo?: { nombre?: string | null };
+  observaciones?: string | null;
 }
 
 export type UpdateDocumentoPayload = Partial<Omit<CreateDocumentoPayload, "cliente_id">> & { cliente_id?: string };
@@ -485,9 +599,40 @@ export async function updateDocumentoCorto({ accessToken, documentoId, payload }
   return result.data;
 }
 
-export async function finalizeDocumentoCorto({ accessToken, documentoId }: { accessToken: string; documentoId: string }): Promise<DocumentoCorto> {
-  const result = await writePortal<{ data?: DocumentoCorto }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/finalizar`, method: "POST", accessToken, permission: "finalizar hojas" });
+export async function finalizeDocumentoCorto({ accessToken, documentoId, entrega }: { accessToken: string; documentoId: string; entrega?: DatosEntregaPayload }): Promise<DocumentoCorto> {
+  const payload = entrega && Object.keys(entrega).length ? { entrega } : undefined;
+  const result = await writePortal<{ data?: DocumentoCorto }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/finalizar`, method: "POST", accessToken, payload, permission: "finalizar hojas" });
   if (!result.data?.id) throw new ApiError("No se pudo confirmar la finalización de la hoja.", 502);
+  return result.data;
+}
+
+export async function getInventarioChecklists({ accessToken, signal }: { accessToken: string; signal?: AbortSignal }): Promise<ChecklistVersion[]> {
+  const result = await authenticatedGet<{ data?: ChecklistVersion[] }>("/inventarios/checklists", accessToken, { signal, forbiddenMessage: "Tu cuenta no tiene permiso para consultar los checklists." });
+  if (!Array.isArray(result.data)) throw new ApiError("El backend devolvió una lista de checklists que no se pudo leer.", 502);
+  return result.data;
+}
+
+export async function updateRecepcionHoja({ accessToken, documentoId, payload }: { accessToken: string; documentoId: string; payload: RecepcionPayload }): Promise<RecepcionHoja> {
+  const result = await writePortal<{ data?: RecepcionHoja }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/recepcion`, method: "PATCH", accessToken, payload, permission: "editar hojas" });
+  if (!result.data) throw new ApiError("No se pudo confirmar la recepción de la hoja.", 502);
+  return result.data;
+}
+
+export async function createInventarioHoja({ accessToken, documentoId, checklistVersionId }: { accessToken: string; documentoId: string; checklistVersionId: string }): Promise<InventarioHoja> {
+  const result = await writePortal<{ data?: InventarioHoja }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/inventario`, method: "POST", accessToken, payload: { checklist_version_id: checklistVersionId, elementos: [] }, permission: "editar hojas" });
+  if (!result.data?.id) throw new ApiError("No se pudo inicializar el inventario.", 502);
+  return result.data;
+}
+
+export async function updateInventarioItem({ accessToken, documentoId, itemId, payload }: { accessToken: string; documentoId: string; itemId: string; payload: { estado_codigo?: EstadoInventario | null; observaciones?: string | null } }): Promise<InventarioItem> {
+  const result = await writePortal<{ data?: InventarioItem }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/inventario/elementos/${encodeURIComponent(itemId)}`, method: "PATCH", accessToken, payload, permission: "editar hojas" });
+  if (!result.data?.id) throw new ApiError("No se pudo confirmar el cambio del elemento.", 502);
+  return result.data;
+}
+
+export async function addInventarioItem({ accessToken, documentoId, payload }: { accessToken: string; documentoId: string; payload: { elemento_adicional: { codigo: string; etiqueta: string }; estado_codigo?: EstadoInventario | null; observaciones?: string | null } }): Promise<InventarioItem> {
+  const result = await writePortal<{ data?: InventarioItem }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/inventario/elementos`, method: "POST", accessToken, payload, permission: "editar hojas" });
+  if (!result.data?.id) throw new ApiError("No se pudo agregar el elemento adicional.", 502);
   return result.data;
 }
 

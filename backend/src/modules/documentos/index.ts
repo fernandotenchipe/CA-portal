@@ -3,6 +3,7 @@ import type { DocumentoCortoRecord, DocumentoListFilters, Page } from "../../typ
 import type { DocumentoCreateInput, DocumentoUpdateInput } from "../../validations/index.js";
 import { validateDocumentoCreate, validateDocumentoUpdate } from "../../validations/index.js";
 import { DocumentoRepository } from "./repository.js";
+import { validateHandoff, type HandoffInput } from "./fisica-validation.js";
 
 export class DocumentosModule {
   constructor(private readonly repository = new DocumentoRepository()) {}
@@ -25,7 +26,7 @@ export class DocumentosModule {
     return this.repository.update(id, validated, actor);
   }
 
-  finalize(id: string, actor: AuthenticatedUser): Promise<DocumentoCortoRecord | null> {
-    return this.repository.finalize(id, actor);
+  finalize(id: string, actor: AuthenticatedUser, handoff?: HandoffInput): Promise<DocumentoCortoRecord | null> {
+    return this.repository.finalize(id, actor, handoff === undefined ? undefined : validateHandoff(handoff));
   }
 }

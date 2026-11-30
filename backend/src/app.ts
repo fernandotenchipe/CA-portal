@@ -7,8 +7,9 @@ import { ClientesModule } from "./modules/clientes/index.js";
 import { UnidadesModule } from "./modules/unidades/index.js";
 import { DocumentosModule } from "./modules/documentos/index.js";
 import { TrabajosModule } from "./modules/documentos/trabajos.js";
+import { DatosFisicosModule } from "./modules/documentos/fisica.js";
 import type { AuthServiceContract, AuthenticatedUser } from "./types/auth.js";
-import type { ClienteModuleContract, DocumentoModuleContract, TrabajoModuleContract, UnidadModuleContract } from "./types/business.js";
+import type { ClienteModuleContract, DocumentoModuleContract, FisicaModuleContract, TrabajoModuleContract, UnidadModuleContract } from "./types/business.js";
 import { normalizeNumeroSerie, parseDocumentoListQuery, parseListQuery, validateUuid } from "./validations/index.js";
 
 const maxBodyBytes = 32 * 1024;
@@ -17,6 +18,7 @@ interface AppDependencies {
   clientes?: ClienteModuleContract;
   unidades?: UnidadModuleContract;
   documentos?: DocumentoModuleContract;
+  fisica?: FisicaModuleContract;
   trabajos?: TrabajoModuleContract;
 }
 
@@ -24,6 +26,7 @@ type BusinessRoute =
   | { resource: "clientes"; action: "list" | "get" | "create" | "update"; id?: string; permission: string }
   | { resource: "unidades"; action: "list" | "get" | "create" | "update"; id?: string; clientId?: string; permission: string }
   | { resource: "documentos_cortos"; action: "list" | "get" | "create" | "update" | "finalize"; id?: string; permission: string }
+  | { resource: "fisica"; action: "reception_get" | "reception_update" | "inventory_get" | "inventory_create" | "inventory_element_update" | "inventory_element_create" | "checklists" | "inventory_states" | "acceptances_get" | "acceptance_create" | "evidence_list" | "evidence_upload" | "evidence_confirm" | "evidence_download" | "evidence_delete"; id?: string; childId?: string; permission: string }
   | { resource: "trabajos"; action: "list" | "create" | "update" | "finalize"; id?: string; documentId?: string; permission: string };
 
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
@@ -47,6 +50,29 @@ function resolveBusinessRoute(segments: string[], method: string): BusinessRoute
   if (segments[0] !== "api") return null;
   const verb = method.toUpperCase();
   const [resource, id, nested] = segments.slice(1);
+
+  if (resource === "inventarios" && segments.length === 3 && verb === "GET") {
+    if (id === "checklists" && nested === undefined) return { resource: "fisica", action: "checklists", permission: businessPermissions.documentosCortos.consultar };
+    if (id === "estados" && nested === undefined) return { resource: "fisica", action: "inventory_states", permission: businessPermissions.documentosCortos.consultar };
+  }
+  if (resource === "documentos-cortos" && id && segments.length >= 4) {
+    const [sub, elementId, action] = segments.slice(3);
+    const read = businessPermissions.documentosCortos.consultar;
+    const edit = businessPermissions.documentosCortos.editar;
+    if (sub === "recepcion" && segments.length === 4 && verb === "GET") return { resource: "fisica", action: "reception_get", id, permission: read };
+    if (sub === "recepcion" && segments.length === 4 && verb === "PATCH") return { resource: "fisica", action: "reception_update", id, permission: edit };
+    if (sub === "inventario" && segments.length === 4 && verb === "GET") return { resource: "fisica", action: "inventory_get", id, permission: read };
+    if (sub === "inventario" && segments.length === 4 && verb === "POST") return { resource: "fisica", action: "inventory_create", id, permission: edit };
+    if (sub === "inventario" && elementId === "elementos" && segments.length === 5 && verb === "POST") return { resource: "fisica", action: "inventory_element_create", id, permission: edit };
+    if (sub === "inventario" && elementId === "elementos" && action && segments.length === 6 && verb === "PATCH") return { resource: "fisica", action: "inventory_element_update", id, childId: action, permission: edit };
+    if (sub === "aceptaciones" && segments.length === 4 && verb === "GET") return { resource: "fisica", action: "acceptances_get", id, permission: read };
+    if (sub === "aceptaciones" && segments.length === 4 && verb === "POST") return { resource: "fisica", action: "acceptance_create", id, permission: edit };
+    if (sub === "evidencias" && segments.length === 4 && verb === "GET") return { resource: "fisica", action: "evidence_list", id, permission: read };
+    if (sub === "evidencias" && elementId === "cargas" && segments.length === 5 && verb === "POST") return { resource: "fisica", action: "evidence_upload", id, permission: edit };
+    if (sub === "evidencias" && elementId && action === "confirmar" && segments.length === 6 && verb === "POST") return { resource: "fisica", action: "evidence_confirm", id, childId: elementId, permission: edit };
+    if (sub === "evidencias" && elementId && action === "descarga" && segments.length === 6 && verb === "POST") return { resource: "fisica", action: "evidence_download", id, childId: elementId, permission: read };
+    if (sub === "evidencias" && elementId && action === "eliminar" && segments.length === 6 && verb === "POST") return { resource: "fisica", action: "evidence_delete", id, childId: elementId, permission: edit };
+  }
 
   if (resource === "clientes") {
     if (segments.length === 2 && verb === "GET") return { resource, action: "list", permission: businessPermissions.clientes.consultar };
@@ -118,6 +144,12 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
+async function readOptionalJsonBody(request: IncomingMessage): Promise<unknown | undefined> {
+  const contentLength = request.headers["content-length"];
+  if (contentLength === "0" || (contentLength === undefined && request.headers["transfer-encoding"] === undefined)) return undefined;
+  return readJsonBody(request);
+}
+
 function parseError(error: unknown): HttpError {
   if (error instanceof HttpError) return error;
   const databaseError = error as { code?: string };
@@ -139,11 +171,50 @@ async function dispatchBusinessRoute(
   clientes: ClienteModuleContract,
   unidades: UnidadModuleContract,
   documentos: DocumentoModuleContract,
+  fisica: FisicaModuleContract,
   trabajos: TrabajoModuleContract,
 ): Promise<void> {
   if (!hasPermission(user, route.permission)) {
     sendJson(response, 403, { error: "No tienes permiso para realizar esta operación.", code: "permission_denied" });
     return;
+  }
+
+  if (route.resource === "fisica") {
+    if (route.action === "checklists") { sendJson(response, 200, { data: await fisica.getChecklists() }); return; }
+    if (route.action === "inventory_states") { sendJson(response, 200, { data: await fisica.getInventoryStates() }); return; }
+    const id = validateUuid(route.id ?? "", "documento_corto_id");
+    const document = await documentos.getById(id);
+    if (!document) throw new HttpError(404, "No existe la hoja de trabajo indicada.", "document_not_found");
+    if (route.action === "reception_get") { sendJson(response, 200, { data: await fisica.getReception(id) }); return; }
+    if (route.action === "reception_update") {
+      const result = await fisica.updateReception(id, await readJsonBody(request), user);
+      if (!result) throw new HttpError(404, "No existe la hoja indicada.", "document_not_found");
+      sendJson(response, 200, { data: result }); return;
+    }
+    if (route.action === "inventory_get") { sendJson(response, 200, { data: await fisica.getInventory(id) }); return; }
+    if (route.action === "inventory_create") { sendJson(response, 201, { data: await fisica.createInventory(id, await readJsonBody(request), user) }); return; }
+    if (route.action === "inventory_element_create") { sendJson(response, 201, { data: await fisica.addInventoryElement(id, await readJsonBody(request), user) }); return; }
+    if (route.action === "inventory_element_update") {
+      const elementId = validateUuid(route.childId ?? "", "elemento_id");
+      const result = await fisica.updateInventoryElement(id, elementId, await readJsonBody(request), user);
+      if (!result) throw new HttpError(404, "No existe la hoja indicada.", "document_not_found");
+      sendJson(response, 200, { data: result }); return;
+    }
+    if (route.action === "acceptances_get") { sendJson(response, 200, { data: await fisica.listAcceptances(id) }); return; }
+    if (route.action === "acceptance_create") { sendJson(response, 201, { data: await fisica.createAcceptance(id, await readJsonBody(request), user) }); return; }
+    if (route.action === "evidence_list") { sendJson(response, 200, { data: await fisica.listEvidence(id) }); return; }
+    if (route.action === "evidence_upload") { sendJson(response, 201, { data: await fisica.requestEvidenceUpload(id, await readJsonBody(request), user) }); return; }
+    const evidenceId = validateUuid(route.childId ?? "", "evidencia_id");
+    if (route.action === "evidence_confirm") {
+      const body = await readJsonBody(request) as { upload_ticket?: unknown };
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => key !== "upload_ticket")) throw new HttpError(400, "El cuerpo solo admite upload_ticket.", "invalid_body");
+      const result = await fisica.confirmEvidence(id, evidenceId, body.upload_ticket as string, user);
+      sendJson(response, 200, { data: result }); return;
+    }
+    if (route.action === "evidence_download") { sendJson(response, 200, { data: await fisica.createEvidenceDownload(id, evidenceId) }); return; }
+    const result = await fisica.deleteEvidence(id, evidenceId, user);
+    if (!result) throw new HttpError(404, "No existe la hoja indicada.", "document_not_found");
+    sendJson(response, 200, { data: result }); return;
   }
 
   if (route.resource === "documentos_cortos") {
@@ -159,12 +230,20 @@ async function dispatchBusinessRoute(
     if (route.action === "get") {
       const result = await documentos.getById(id);
       if (!result) throw new HttpError(404, "No existe la hoja de trabajo indicada.", "document_not_found");
-      sendJson(response, 200, { data: result });
+      const [inventario, aceptaciones, evidencias] = await Promise.all([
+        fisica.getInventory(id), fisica.listAcceptances(id), fisica.listEvidence(id),
+      ]);
+      sendJson(response, 200, { data: { ...result, inventario, aceptaciones, evidencias } });
       return;
     }
-    const result = route.action === "finalize"
-      ? await documentos.finalize(id, user)
-      : await documentos.update(id, await readJsonBody(request), user);
+    let result;
+    if (route.action === "finalize") {
+      const body = await readOptionalJsonBody(request);
+      const handoff = body === undefined ? undefined : fisica.parseFinalizeInput(body);
+      result = await documentos.finalize(id, user, handoff);
+    } else {
+      result = await documentos.update(id, await readJsonBody(request), user);
+    }
     if (!result) throw new HttpError(404, "No existe la hoja de trabajo indicada.", "document_not_found");
     sendJson(response, 200, { data: result });
     return;
@@ -255,6 +334,7 @@ export function createApp(
   const clientes = dependencies.clientes ?? new ClientesModule();
   const unidades = dependencies.unidades ?? new UnidadesModule();
   const documentos = dependencies.documentos ?? new DocumentosModule();
+  const fisica = dependencies.fisica ?? new DatosFisicosModule();
   const trabajos = dependencies.trabajos ?? new TrabajosModule();
 
   return createServer(async (request, response) => {
@@ -311,7 +391,7 @@ export function createApp(
         sendJson(response, 404, { error: "Recurso no encontrado.", code: "not_found" });
         return;
       }
-      await dispatchBusinessRoute(route, url, request, response, authentication.user, clientes, unidades, documentos, trabajos);
+      await dispatchBusinessRoute(route, url, request, response, authentication.user, clientes, unidades, documentos, fisica, trabajos);
     } catch (error) {
       jsonError(response, error);
     }

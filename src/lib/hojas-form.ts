@@ -1,4 +1,4 @@
-import type { CreateDocumentoPayload, DocumentoCorto, Trabajo, TrabajoPayload, Unidad, UpdateDocumentoPayload } from "./api";
+import type { CreateDocumentoPayload, DocumentoCorto, RecepcionHoja, RecepcionPayload, Trabajo, TrabajoPayload, Unidad, UpdateDocumentoPayload } from "./api";
 
 export interface HojaDraft {
   folio_fisico: string;
@@ -16,12 +16,23 @@ export interface TrabajoDraft {
   observaciones: string;
 }
 
+export interface RecepcionDraft {
+  agencia: string;
+  vendedor: string;
+  tipo_combustible: string;
+  nivel_combustible_porcentaje: string;
+  condiciones_ingreso: string;
+  observaciones: string;
+  recibido_por: string;
+}
+
 export type HojaField = keyof HojaDraft;
 export type TrabajoField = keyof TrabajoDraft;
 export type FieldErrors<F extends string> = Partial<Record<F, string>>;
 
 export const emptyHojaDraft = (): HojaDraft => ({ folio_fisico: "", cliente_id: "", unidad_id: "", observaciones: "", fecha_documento: "" });
 export const emptyTrabajoDraft = (): TrabajoDraft => ({ descripcion: "", cantidad: "", unidad_medida: "", precio_unitario: "", observaciones: "" });
+export const emptyRecepcionDraft = (): RecepcionDraft => ({ agencia: "", vendedor: "", tipo_combustible: "", nivel_combustible_porcentaje: "", condiciones_ingreso: "", observaciones: "", recibido_por: "" });
 export function unitsForCliente(unidades: readonly Unidad[], clienteId: string): Unidad[] { return unidades.filter((unidad) => unidad.cliente_id === clienteId); }
 
 export function canUseHojas(permissions: readonly string[], roleCode: string, operation: "consultar" | "crear" | "editar"): boolean {
@@ -49,6 +60,42 @@ export function validateHojaDraft(draft: HojaDraft): FieldErrors<HojaField> {
 
 export function toCreateHojaPayload(draft: HojaDraft): CreateDocumentoPayload {
   return { folio_fisico: normalizeFolio(draft.folio_fisico), cliente_id: draft.cliente_id, unidad_id: draft.unidad_id, observaciones: draft.observaciones.trim() || null, fecha_documento: draft.fecha_documento || null };
+}
+
+export function validateRecepcionDraft(draft: RecepcionDraft): string | null {
+  if (!draft.nivel_combustible_porcentaje.trim()) return null;
+  const level = Number(draft.nivel_combustible_porcentaje);
+  return Number.isInteger(level) && level >= 0 && level <= 100 ? null : "El nivel debe ser un porcentaje entero de 0 a 100.";
+}
+
+export function toRecepcionPayload(draft: RecepcionDraft): RecepcionPayload | undefined {
+  const hasFuel = draft.tipo_combustible.trim() || draft.nivel_combustible_porcentaje.trim();
+  const payload: RecepcionPayload = {};
+  if (draft.agencia.trim()) payload.agencia = draft.agencia.trim();
+  if (draft.vendedor.trim()) payload.vendedor = draft.vendedor.trim();
+  if (hasFuel) payload.combustible = {
+    ...(draft.tipo_combustible.trim() ? { tipo: draft.tipo_combustible.trim() } : {}),
+    nivel_combustible_porcentaje: draft.nivel_combustible_porcentaje.trim() ? Number(draft.nivel_combustible_porcentaje) : null,
+  };
+  if (draft.condiciones_ingreso.trim()) payload.condiciones_ingreso = draft.condiciones_ingreso.trim();
+  if (draft.observaciones.trim()) payload.observaciones = draft.observaciones.trim();
+  if (draft.recibido_por.trim()) payload.recibido_por = { nombre: draft.recibido_por.trim() };
+  return Object.keys(payload).length ? payload : undefined;
+}
+
+export function toReceptionUpdatePayload(draft: RecepcionDraft, original: RecepcionHoja | null | undefined): RecepcionPayload {
+  const payload: RecepcionPayload = {};
+  if (draft.agencia !== (original?.agencia ?? "")) payload.agencia = draft.agencia.trim() || null;
+  if (draft.vendedor !== (original?.vendedor ?? "")) payload.vendedor = draft.vendedor.trim() || null;
+  if (draft.condiciones_ingreso !== (original?.condiciones_ingreso ?? "")) payload.condiciones_ingreso = draft.condiciones_ingreso.trim() || null;
+  if (draft.observaciones !== (original?.observaciones_recepcion ?? "")) payload.observaciones = draft.observaciones.trim() || null;
+  if (draft.recibido_por !== (original?.recibido_por_nombre ?? "")) payload.recibido_por = { nombre: draft.recibido_por.trim() || null };
+  const oldFuelLevel = original?.nivel_combustible_porcentaje === null || original?.nivel_combustible_porcentaje === undefined ? "" : String(original.nivel_combustible_porcentaje);
+  const fuel: NonNullable<RecepcionPayload["combustible"]> = {};
+  if (draft.tipo_combustible !== (original?.tipo_combustible ?? "")) fuel.tipo = draft.tipo_combustible.trim() || null;
+  if (draft.nivel_combustible_porcentaje !== oldFuelLevel) fuel.nivel_combustible_porcentaje = draft.nivel_combustible_porcentaje.trim() ? Number(draft.nivel_combustible_porcentaje) : null;
+  if (Object.keys(fuel).length) payload.combustible = fuel;
+  return payload;
 }
 
 export function hojaToDraft(documento: DocumentoCorto): HojaDraft {

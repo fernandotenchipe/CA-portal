@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ApiError, createDocumentoCorto, createTrabajo, finalizeDocumentoCorto, finalizeTrabajo, getAllClientes, getDocumentosCortos, getTrabajos, updateDocumentoCorto, updateTrabajo, type DocumentoCorto, type Trabajo, type Unidad } from "./api.ts";
-import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyHojaDraft, emptyTrabajoDraft, mapHojaError, normalizeFolio, toCreateHojaPayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, validateHojaDraft, validateTrabajoDraft } from "./hojas-form.ts";
+import { ApiError, addInventarioItem, createDocumentoCorto, createInventarioHoja, createTrabajo, finalizeDocumentoCorto, finalizeTrabajo, getAllClientes, getDocumentosCortos, getInventarioChecklists, getTrabajos, updateInventarioItem, updateRecepcionHoja, updateDocumentoCorto, updateTrabajo, type DocumentoCorto, type Trabajo, type Unidad } from "./api.ts";
+import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyHojaDraft, emptyRecepcionDraft, emptyTrabajoDraft, mapHojaError, normalizeFolio, toCreateHojaPayload, toRecepcionPayload, toReceptionUpdatePayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, validateHojaDraft, validateRecepcionDraft, validateTrabajoDraft } from "./hojas-form.ts";
 
 const doc: DocumentoCorto = { id: "d-1", folio_fisico: "AB-001", folio_fisico_normalizado: "AB-001", unidad_id: "u-1", cliente_id: "c-1", cliente_nombre: "Cliente", numero_serie: "SERIE1", estado_trabajo: "en_construccion", finalizado_en: null, observaciones: null, fecha_documento: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25", cancelado_en: null };
 const work: Trabajo = { id: "t-1", documento_corto_id: doc.id, numero_orden: 1, descripcion: "Reparación", estado: "en_construccion", finalizado_en: null, cantidad: "2", unidad_medida: "pieza", precio_unitario: "100.00", importe: "200.00", observaciones: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25" };
@@ -57,6 +57,26 @@ describe("Hojas cortas y trabajos: reglas de formulario", () => {
     assert.deepEqual(toTrabajoPayload({ ...emptyTrabajoDraft(), descripcion: " Reparación ", cantidad: "2", precio_unitario: "0" }), { descripcion: "Reparación", cantidad: 2, unidad_medida: null, precio_unitario: 0, observaciones: null });
   });
 
+  it("valida combustible entero de 0 a 100 y arma la recepción opcional", () => {
+    const empty = emptyRecepcionDraft();
+    assert.equal(validateRecepcionDraft(empty), null);
+    assert.equal(validateRecepcionDraft({ ...empty, nivel_combustible_porcentaje: "0" }), null);
+    assert.equal(validateRecepcionDraft({ ...empty, nivel_combustible_porcentaje: "100" }), null);
+    for (const value of ["-1", "101", "12.5", "abc"]) assert.ok(validateRecepcionDraft({ ...empty, nivel_combustible_porcentaje: value }));
+    assert.equal(toRecepcionPayload(empty), undefined);
+    assert.deepEqual(toRecepcionPayload({ ...empty, agencia: " Aguirre ", tipo_combustible: "Diésel", nivel_combustible_porcentaje: "75", recibido_por: " Ana " }), {
+      agencia: "Aguirre", combustible: { tipo: "Diésel", nivel_combustible_porcentaje: 75 }, recibido_por: { nombre: "Ana" },
+    });
+  });
+
+  it("edita campos de recepción sin reconstruir snapshots históricos", () => {
+    const original = { agencia: "Agencia", vendedor: "Vendedor", tipo_combustible: "Diésel", nivel_combustible_porcentaje: 50, condiciones_ingreso: "Correcto", observaciones_recepcion: "Inicial", recibido_por_nombre: "Recepción", cliente_nombre_snapshot: "Cliente histórico", cliente_telefono_snapshot: "5550001", cliente_correo_snapshot: "old@example.invalid", tipo_camion_snapshot: "Torton", marca_snapshot: "Marca antigua", modelo_snapshot: "Modelo antiguo", anio_snapshot: 2020, numero_serie_snapshot: "SERIE1", placas_snapshot: "AAA-001", color_snapshot: "Blanco", chasis_snapshot: "CH-1", persona_entrega_nombre: null, persona_recibe_vehiculo_nombre: null, fecha_hora_entrega_efectiva: null, observaciones_entrega: null };
+    const unchanged = { ...emptyRecepcionDraft(), agencia: "Agencia", vendedor: "Vendedor", tipo_combustible: "Diésel", nivel_combustible_porcentaje: "50", condiciones_ingreso: "Correcto", observaciones: "Inicial", recibido_por: "Recepción" };
+    assert.deepEqual(toReceptionUpdatePayload(unchanged, original), {});
+    assert.deepEqual(toReceptionUpdatePayload({ ...unchanged, observaciones: "" }, original), { observaciones: null });
+    assert.equal(original.marca_snapshot, "Marca antigua");
+  });
+
   it("bloquea doble envío y mapea permisos, conflictos y conexión", () => {
     const guard = createSubmissionGuard(); assert.equal(guard.acquire(), true); assert.equal(guard.acquire(), false); guard.release(); assert.equal(guard.acquire(), true);
     assert.match(mapHojaError(new ApiError("reserved", 409, "physical_folio_reserved"), "create").folioError ?? "", /reservado/);
@@ -101,6 +121,35 @@ describe("Cliente API de hojas y trabajos (fetch simulado)", () => {
     assert.equal(calls.at(-1)?.url, `/backend-api/documentos-cortos/${doc.id}/finalizar`); assert.equal(calls.at(-1)?.init?.method, "POST");
     await updateDocumentoCorto({ accessToken: "mock", documentoId: doc.id, payload: { folio_fisico: "AB-2" } });
     assert.equal(calls.at(-1)?.url, `/backend-api/documentos-cortos/${doc.id}`); assert.equal(calls.at(-1)?.init?.method, "PATCH");
+  });
+
+  it("usa recepción, checklist publicado, inventario y entrega con los contratos de Fase 7", async () => {
+    globalThis.fetch = async (input, init) => {
+      calls.push({ url: String(input), init });
+      if (String(input).endsWith("/inventarios/checklists")) return mockResponse({ data: [] });
+      if (String(input).endsWith("/finalizar")) return mockResponse({ data: doc });
+      if (String(input).endsWith("/inventario")) return mockResponse({ data: { id: "i-1", documento_corto_id: doc.id, checklist_version_id: "v-1", creado_en: "2026-11-27", elementos: [] } });
+      if (String(input).includes("/inventario/elementos")) return mockResponse({ data: { id: "e-1", checklist_elemento_id: null, codigo_snapshot: "EXTRA", etiqueta_snapshot: "Extra", estado_codigo: "presente", estado_etiqueta_snapshot: "Presente", observaciones: null } });
+      return mockResponse({ data: doc });
+    };
+    assert.deepEqual(await getInventarioChecklists({ accessToken: "mock" }), []);
+    await createDocumentoCorto({ accessToken: "mock", payload: { ...toCreateHojaPayload({ ...emptyHojaDraft(), folio_fisico: "AB-001", cliente_id: "c-1", unidad_id: "u-1" }), recepcion: { agencia: "Agencia", combustible: { tipo: "Diésel", nivel_combustible_porcentaje: 0 } }, inventario: { checklist_version_id: "v-1", elementos: [] } } });
+    const createCall = calls.at(-1)!;
+    const createBody = JSON.parse(String(createCall.init?.body));
+    assert.equal(createBody.recepcion.combustible.nivel_combustible_porcentaje, 0);
+    assert.deepEqual(createBody.inventario.elementos, []);
+    await createInventarioHoja({ accessToken: "mock", documentoId: doc.id, checklistVersionId: "v-1" });
+    assert.equal(calls.at(-1)?.url, `/backend-api/documentos-cortos/${doc.id}/inventario`);
+    assert.deepEqual(JSON.parse(String(calls.at(-1)?.init?.body)).elementos, []);
+    await updateInventarioItem({ accessToken: "mock", documentoId: doc.id, itemId: "e-1", payload: { estado_codigo: "ausente", observaciones: "Daño observado" } });
+    assert.equal(calls.at(-1)?.url, `/backend-api/documentos-cortos/${doc.id}/inventario/elementos/e-1`);
+    assert.equal(calls.at(-1)?.init?.method, "PATCH");
+    await addInventarioItem({ accessToken: "mock", documentoId: doc.id, payload: { elemento_adicional: { codigo: "EXTRA", etiqueta: "Extra" }, estado_codigo: null } });
+    assert.equal(calls.at(-1)?.url, `/backend-api/documentos-cortos/${doc.id}/inventario/elementos`);
+    await updateRecepcionHoja({ accessToken: "mock", documentoId: doc.id, payload: { observaciones: "Nueva nota" } });
+    assert.equal(calls.at(-1)?.url, `/backend-api/documentos-cortos/${doc.id}/recepcion`);
+    await finalizeDocumentoCorto({ accessToken: "mock", documentoId: doc.id, entrega: { persona_entrega: { nombre: "Técnico" }, persona_recibe_vehiculo: { nombre: "Cliente" }, observaciones: "Entrega" } });
+    assert.deepEqual(JSON.parse(String(calls.at(-1)?.init?.body)), { entrega: { persona_entrega: { nombre: "Técnico" }, persona_recibe_vehiculo: { nombre: "Cliente" }, observaciones: "Entrega" } });
   });
 
   it("consulta trabajos y actualiza trabajos por su endpoint propio", async () => {

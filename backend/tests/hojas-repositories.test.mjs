@@ -51,6 +51,27 @@ describe("Repositorios de hojas y trabajos con transacción auditada", () => {
     assert.equal(pool.releaseCount, 1);
   });
 
+  it("crea snapshots maestros y recepción opcional en la transacción de la hoja", async () => {
+    const pool = poolWithHandler((sql) => {
+      if (sql.includes("SELECT cliente_id FROM public.unidades")) return { rows: [{ cliente_id: clientId }] };
+      if (sql.includes("INSERT INTO public.documentos_cortos")) return { rows: [{ id: docId }] };
+      if (sql.includes("SELECT d.id") && sql.includes("WHERE d.id = $1::uuid")) return { rows: [documentRow] };
+      return { rows: [] };
+    });
+    await new DocumentoRepository(pool).create({
+      folio_fisico: "AB-009", unidad_id: unitId, cliente_id: clientId,
+      recepcion: { agencia: "Norte", tipo_combustible: "Diesel", nivel_combustible_porcentaje: 0, recibido_por: { nombre: "Recepcionista" } },
+    }, actor);
+    const snapshot = pool.log.find(({ sql }) => sql.includes("INSERT INTO public.documentos_cortos_recepcion"));
+    assert.match(snapshot.sql, /cliente_nombre_snapshot/);
+    assert.match(snapshot.sql, /u\.tipo_camion/);
+    const receptionUpdate = pool.log.find(({ sql }) => sql.includes("UPDATE public.documentos_cortos_recepcion"));
+    assert.ok(receptionUpdate.values.includes("Norte"));
+    assert.ok(receptionUpdate.values.includes(0));
+    assert.ok(pool.log.findIndex(({ sql }) => sql.includes("INSERT INTO public.documentos_cortos")) < pool.log.indexOf(snapshot));
+    assert.equal(pool.log.at(-2).sql, "COMMIT");
+  });
+
   it("rechaza discrepancia cliente-unidad y revierte antes de insertar", async () => {
     const pool = poolWithHandler((sql) => sql.includes("SELECT cliente_id FROM public.unidades") ? { rows: [{ cliente_id: "otro-cliente" }] } : { rows: [] });
     await assert.rejects(new DocumentoRepository(pool).create({ folio_fisico: "A-1", unidad_id: unitId, cliente_id: clientId }, actor),
@@ -105,6 +126,24 @@ describe("Repositorios de hojas y trabajos con transacción auditada", () => {
     assert.equal(pool.log.some(({ sql }) => sql.includes("FROM public.trabajos")), false);
     assert.equal(pool.log.some(({ sql }) => sql.includes("set_config('app.actor_tipo'")), true);
     assert.equal(pool.log.some(({ sql }) => sql.includes("UPDATE public.documentos_cortos SET estado_trabajo = 'finalizado'")), true);
+  });
+
+  it("guarda entrega y finalización bajo el mismo bloqueo y transacción auditada", async () => {
+    const pool = poolWithHandler((sql) => {
+      if (sql.includes("SELECT d.id") && sql.includes("FOR UPDATE OF d")) return { rows: [documentRow] };
+      if (sql.includes("SELECT d.id") && sql.includes("WHERE d.id = $1::uuid")) return { rows: [{ ...documentRow, estado_trabajo: "finalizado", finalizado_en: new Date(1) }] };
+      return { rows: [] };
+    });
+    const result = await new DocumentoRepository(pool).finalize(docId, actor, {
+      persona_entrega: { nombre: "Operador" }, persona_recibe_vehiculo: { nombre: "Cliente" }, observaciones: "Entrega registrada",
+    });
+    assert.equal(result.estado_trabajo, "finalizado");
+    const handoffUpdate = pool.log.findIndex(({ sql }) => sql.includes("UPDATE public.documentos_cortos_recepcion"));
+    const documentFinalize = pool.log.findIndex(({ sql }) => sql.includes("UPDATE public.documentos_cortos SET estado_trabajo = 'finalizado'"));
+    assert.ok(handoffUpdate >= 0 && handoffUpdate < documentFinalize);
+    assert.equal(pool.log.filter(({ sql }) => sql === "BEGIN").length, 1);
+    assert.equal(pool.log.at(-2).sql, "COMMIT");
+    assert.equal(pool.log.some(({ sql }) => sql.includes("FROM public.trabajos")), false);
   });
 
   it("traduce duplicados de folios reservados y orden único a 409", () => {

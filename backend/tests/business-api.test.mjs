@@ -237,11 +237,15 @@ describe("Clientes y unidades API", () => {
     await withHttpApp(app, async (base) => {
       const response = await jsonRequest(`${base}/api/unidades`, "valid", "POST", {
         cliente_id: clientId, numero_serie: "ca900abc", numero_serie_confirmacion: "CA900ABC", anio: 2024,
+        tipo_camion: "Rabón", color: "Blanco", chasis: "CH-1",
       });
       assert.equal(response.status, 201);
       assert.equal((await response.json()).data.numero_serie, "CA900ABC");
       assert.equal(modules.state.calls[0][2], actor.id);
       assert.equal(modules.state.calls[0][1].numero_serie, "CA900ABC");
+      assert.equal(modules.state.calls[0][1].tipo_camion, "Rabón");
+      assert.equal(modules.state.calls[0][1].color, "Blanco");
+      assert.equal(modules.state.calls[0][1].chasis, "CH-1");
     });
   });
 

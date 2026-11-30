@@ -11,6 +11,12 @@ La API usa el esquema existente `public.documentos_cortos`, `public.folios_fisic
 | GET | `/api/documentos-cortos/:id` | `documentos_cortos.consultar` |
 | PATCH | `/api/documentos-cortos/:id` | `documentos_cortos.editar` |
 | POST | `/api/documentos-cortos/:id/finalizar` | `documentos_cortos.editar` |
+| GET/PATCH | `/api/documentos-cortos/:id/recepcion` | `documentos_cortos.consultar` / `documentos_cortos.editar` |
+| GET/POST | `/api/documentos-cortos/:id/inventario` | `documentos_cortos.consultar` / `documentos_cortos.editar` |
+| PATCH/POST | `/api/documentos-cortos/:id/inventario/elementos[/:elementoId]` | `documentos_cortos.editar` |
+| GET | `/api/inventarios/checklists`, `/api/inventarios/estados` | `documentos_cortos.consultar` |
+| GET/POST | `/api/documentos-cortos/:id/aceptaciones` | `documentos_cortos.consultar` / `documentos_cortos.editar` |
+| GET/POST | `/api/documentos-cortos/:id/evidencias` y subrutas | `documentos_cortos.consultar` / `documentos_cortos.editar` |
 | GET | `/api/documentos-cortos/:id/trabajos` | `trabajos.consultar` |
 | POST | `/api/documentos-cortos/:id/trabajos` | `trabajos.crear` |
 
@@ -51,7 +57,7 @@ No existe filtro `activo` para hojas y se rechaza si se envía. No se exponen da
 
 Una hoja en construcción admite esos cambios. Una hoja finalizada o cancelada admite únicamente una corrección de folio; PostgreSQL actualiza la reserva anterior a histórica, reserva el nuevo folio y audita el cambio dentro de la transacción. Un folio histórico o cancelado no puede reutilizarse.
 
-`POST /api/documentos-cortos/:id/finalizar` no lleva cuerpo. PostgreSQL establece actor y fecha de finalización. La operación es idempotente si la hoja ya está finalizada, rechaza hojas canceladas y no consulta ni exige que todos los trabajos estén finalizados.
+`POST /api/documentos-cortos/:id/finalizar` conserva la llamada sin cuerpo y admite opcionalmente `{ "entrega": { "persona_entrega": { "usuario_id": null, "nombre": "..." }, "persona_recibe_vehiculo": { "usuario_id": null, "nombre": "..." }, "observaciones": "..." } }`. Los campos se guardan y la hoja se finaliza en la misma transacción; no admite fecha manual. PostgreSQL establece actor y fecha oficial. La operación rechaza hojas canceladas y no consulta ni exige que todos los trabajos estén finalizados. Reintentar sin cuerpo es idempotente; después del cierre, un cuerpo con datos de entrega solo se acepta si sus valores explícitos coinciden con los guardados.
 
 ## Trabajos
 
@@ -81,6 +87,18 @@ Las respuestas de hoja incluyen folio capturado y normalizado, unidad, cliente a
 - `500`: error interno no clasificable.
 
 Las mutaciones utilizan `withActorTransaction`. Los triggers ya existentes hacen reservas, validación de estados, finalización, auditoría y notificaciones. El backend no implementa un segundo mecanismo de auditoría ni modifica triggers.
+
+## Datos físicos (Fase 7)
+
+- Las rutas actuales de `/api/unidades` admiten los campos maestros opcionales `tipo_camion`, `color` y `chasis` en POST/PATCH y los devuelven en consultas. No se alteran los datos del cliente/camión al registrar una recepción.
+- `POST /api/documentos-cortos` puede incluir `recepcion` e `inventario`. La recepción contiene `agencia`, `vendedor`, `combustible: { tipo, nivel_combustible_porcentaje }`, `condiciones_ingreso`, `observaciones` y `recibido_por: { usuario_id, nombre }`. Todos son opcionales. El nivel acepta entero de 0 a 100 o `null`. Los snapshots de cliente y unidad los crea el servidor bajo la unidad/cliente validados; no acepta snapshots corregidos por el cliente ni modifica los maestros.
+- `GET /api/documentos-cortos/:id` incluye snapshots de recepción, inventario, aceptaciones y metadatos de archivos activos. `GET/PATCH /recepcion` permite consultar y editar recepción solo mientras la hoja está en construcción. Las consultas de hojas antiguas devuelven `recepcion: null`; no hay backfill.
+- `POST /api/documentos-cortos/:id/inventario` fija una versión publicada, crea un snapshot de todos sus elementos (inicialmente `NULL`) y aplica los estados enviados; también admite elementos adicionales. `PATCH /api/documentos-cortos/:id/inventario/elementos/:elementoId` actualiza estado/observación; `POST /api/documentos-cortos/:id/inventario/elementos` agrega un adicional. Estados: `presente`, `ausente`, `no_aplica`; `null` es no capturado. `GET /api/inventarios/checklists` solo devuelve versiones publicadas; `GET /api/inventarios/estados` lista los tres estados. No se incluyen checklists hasta su publicación fuera de esta API.
+- Aceptación: `POST /api/documentos-cortos/:id/aceptaciones` exige `version_texto` y `texto_aceptado` explícitos; admite `aceptante_nombre`, `aceptante_tipo` y `firma_archivo_id` opcionales. No hay texto predeterminado ni endpoint para modificar o borrar eventos.
+- Archivos: `POST /api/documentos-cortos/:id/evidencias/cargas` recibe categoría (`fotografia`, `firma`, `documento`), nombre y MIME declarado. Devuelve `evidencia_id`, URL/token temporal y `upload_ticket` firmado por servidor. El cliente completa la carga con el token de Storage; luego `POST /api/documentos-cortos/:id/evidencias/:evidenciaId/confirmar` con `{ "upload_ticket": "..." }` verifica objeto, MIME, tamaño configurable y firma binaria permitida, calcula SHA-256 y crea el vínculo auditado. La respuesta incluye `archivo_id`, necesario para asociar una firma a una aceptación. `GET .../evidencias` expone metadatos sin ruta; `POST .../:evidenciaId/descarga` genera URL temporal autorizada; `POST .../:evidenciaId/eliminar` aplica baja lógica. Los binarios no se hacen públicos y la clave administrativa solo existe en el backend.
+- Las nuevas escrituras usan permisos existentes y `withActorTransaction`; el actor siempre procede del JWT autenticado. Los triggers siguen siendo la autoridad final para estados, relaciones históricas y auditoría. Hojas finalizadas/canceladas bloquean recepción, inventario, aceptación y cambios de archivos. La excepción de terminar trabajos pendientes tras el cierre no cambia.
+
+**Límite operativo de Storage:** la carga directa con URL firmada se valida por tipo/tamaño cuando se confirma el objeto, porque el bucket privado aplicado no tiene un límite de tamaño por objeto. Un archivo sobredimensionado se intenta retirar; un fallo de Storage puede dejar un objeto temporal. La confirmación crea `evidencias` y el vínculo tipado con metadatos completos en una transacción auditada, ya que los metadatos existentes son inmutables tras INSERT. La URL temporal se firma sin crear fila pendiente; la solicitud de URL no queda como evento en `public.auditoria` porque el esquema no tiene tabla de cargas temporales. La reconciliación debe revisar objetos bajo prefijos de UUID de hoja que no tengan fila activa y cargas incompletas, y retirarlos según política operativa. No ejecutar cargas contra Storage real en pruebas automatizadas.
 
 ## Estado de permisos y esquema
 

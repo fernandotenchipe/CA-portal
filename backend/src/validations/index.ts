@@ -1,5 +1,6 @@
 import { HttpError } from "../errors.js";
 import type { DocumentoListFilters } from "../types/business.js";
+import { validateInventoryCreate as validateInventoryCreateInput, validateReception as validateReceptionInput } from "../modules/documentos/fisica-validation.js";
 
 export interface ClienteCreateInput {
   nombre: string;
@@ -19,6 +20,9 @@ export interface UnidadCreateInput {
   modelo?: string | null;
   anio?: number | null;
   placas?: string | null;
+  tipo_camion?: string | null;
+  color?: string | null;
+  chasis?: string | null;
   activo?: boolean;
 }
 
@@ -147,7 +151,7 @@ function normalizeSerialPair(serialValue: unknown, confirmationValue: unknown): 
   return serial;
 }
 
-const unitFields = ["cliente_id", "numero_serie", "numero_serie_confirmacion", "marca", "modelo", "anio", "placas", "activo"];
+const unitFields = ["cliente_id", "numero_serie", "numero_serie_confirmacion", "marca", "modelo", "anio", "placas", "tipo_camion", "color", "chasis", "activo"];
 
 export function validateUnidadCreate(value: unknown): UnidadCreateInput {
   const input = objectValue(value);
@@ -164,6 +168,9 @@ export function validateUnidadCreate(value: unknown): UnidadCreateInput {
   if (Object.hasOwn(input, "modelo")) result.modelo = optionalText(input.modelo, "modelo");
   if (Object.hasOwn(input, "anio")) result.anio = optionalYear(input.anio);
   if (Object.hasOwn(input, "placas")) result.placas = optionalText(input.placas, "placas");
+  if (Object.hasOwn(input, "tipo_camion")) result.tipo_camion = optionalText(input.tipo_camion, "tipo_camion");
+  if (Object.hasOwn(input, "color")) result.color = optionalText(input.color, "color");
+  if (Object.hasOwn(input, "chasis")) result.chasis = optionalText(input.chasis, "chasis");
   if (Object.hasOwn(input, "activo")) result.activo = optionalBoolean(input.activo, "activo");
   return result;
 }
@@ -186,6 +193,9 @@ export function validateUnidadUpdate(value: unknown): UnidadUpdateInput {
   if (Object.hasOwn(input, "modelo")) result.modelo = optionalText(input.modelo, "modelo");
   if (Object.hasOwn(input, "anio")) result.anio = optionalYear(input.anio);
   if (Object.hasOwn(input, "placas")) result.placas = optionalText(input.placas, "placas");
+  if (Object.hasOwn(input, "tipo_camion")) result.tipo_camion = optionalText(input.tipo_camion, "tipo_camion");
+  if (Object.hasOwn(input, "color")) result.color = optionalText(input.color, "color");
+  if (Object.hasOwn(input, "chasis")) result.chasis = optionalText(input.chasis, "chasis");
   if (Object.hasOwn(input, "activo")) result.activo = optionalBoolean(input.activo, "activo");
   return result;
 }
@@ -219,6 +229,8 @@ export interface DocumentoCreateInput {
   cliente_id?: string;
   observaciones?: string | null;
   fecha_documento?: string | null;
+  recepcion?: import("../modules/documentos/fisica-validation.js").ReceptionInput;
+  inventario?: import("../modules/documentos/fisica-validation.js").InventoryCreateInput;
 }
 
 export interface DocumentoUpdateInput {
@@ -291,7 +303,7 @@ function optionalPositiveNumber(value: unknown, field: string, allowZero: boolea
 
 export function validateDocumentoCreate(value: unknown): DocumentoCreateInput {
   const input = objectValue(value);
-  allowKeys(input, ["folio_fisico", "unidad_id", "cliente_id", "observaciones", "fecha_documento"]);
+  allowKeys(input, ["folio_fisico", "unidad_id", "cliente_id", "observaciones", "fecha_documento", "recepcion", "inventario"]);
   if (!Object.hasOwn(input, "folio_fisico") || !Object.hasOwn(input, "unidad_id")) {
     throw new HttpError(422, "folio_fisico y unidad_id son obligatorios.", "required_field");
   }
@@ -302,6 +314,8 @@ export function validateDocumentoCreate(value: unknown): DocumentoCreateInput {
   if (Object.hasOwn(input, "cliente_id")) result.cliente_id = validateUuid(String(input.cliente_id), "cliente_id");
   if (Object.hasOwn(input, "observaciones")) result.observaciones = optionalText(input.observaciones, "observaciones");
   if (Object.hasOwn(input, "fecha_documento")) result.fecha_documento = optionalDate(input.fecha_documento);
+  if (Object.hasOwn(input, "recepcion")) result.recepcion = validateReceptionInput(input.recepcion);
+  if (Object.hasOwn(input, "inventario")) result.inventario = validateInventoryCreateInput(input.inventario);
   return result;
 }
 
