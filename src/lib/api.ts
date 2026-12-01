@@ -518,7 +518,7 @@ export interface CreateDocumentoPayload {
     observaciones?: string | null;
     recibido_por?: { nombre?: string | null };
   };
-  inventario?: { checklist_version_id: string; elementos: [] };
+  inventario?: { checklist_version_id: string; elementos: Array<{ checklist_elemento_id?: string; elemento_adicional?: { codigo: string; etiqueta: string }; estado_codigo: EstadoInventario | null; observaciones: string | null }> };
 }
 
 export interface RecepcionPayload {

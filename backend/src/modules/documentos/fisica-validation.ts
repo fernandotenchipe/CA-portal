@@ -73,34 +73,44 @@ export interface InventoryElementInput {
   estado_codigo?: "presente" | "ausente" | "no_aplica" | null; observaciones?: string | null;
 }
 export interface InventoryCreateInput { checklist_version_id: string; elementos: InventoryElementInput[]; }
-export function validateInventoryElement(value: unknown, allowAdditional: boolean): InventoryElementInput {
-  const input = obj(value); keys(input, ["checklist_elemento_id", "elemento_adicional", "estado_codigo", "observaciones"]);
-  if (Object.hasOwn(input, "checklist_elemento_id") && allowAdditional) throw new HttpError(400, "No se permite cambiar un elemento del checklist por esta operación.", "unknown_field");
+export type InventoryElementOperation = "create" | "update" | "additional";
+export function validateInventoryElement(value: unknown, operation: InventoryElementOperation): InventoryElementInput {
+  const input = obj(value);
+  if (operation !== "create" && Object.hasOwn(input, "checklist_elemento_id")) {
+    throw new HttpError(400, "No se permite cambiar un elemento del checklist por esta operación.", "unknown_field");
+  }
+  const allowedKeys = operation === "create"
+    ? ["checklist_elemento_id", "elemento_adicional", "estado_codigo", "observaciones"]
+    : operation === "additional"
+      ? ["elemento_adicional", "estado_codigo", "observaciones"]
+      : ["estado_codigo", "observaciones"];
+  keys(input, allowedKeys);
   const result: InventoryElementInput = {};
   if (Object.hasOwn(input, "checklist_elemento_id")) result.checklist_elemento_id = validateUuid(String(input.checklist_elemento_id), "checklist_elemento_id");
   if (Object.hasOwn(input, "elemento_adicional")) {
-    if (!allowAdditional) throw new HttpError(400, "elemento_adicional solo se admite al agregar un elemento.", "unknown_field");
+    if (operation === "update") throw new HttpError(400, "elemento_adicional solo se admite al agregar un elemento.", "unknown_field");
     const element = obj(input.elemento_adicional, "elemento_adicional"); keys(element, ["codigo", "etiqueta"]);
     const code = text(element.codigo, "elemento_adicional.codigo", false)!;
     const label = text(element.etiqueta, "elemento_adicional.etiqueta", false)!;
     result.elemento_adicional = { codigo: code, etiqueta: label };
   }
-  if (allowAdditional && Boolean(result.elemento_adicional) === Boolean(result.checklist_elemento_id)) {
+  if (operation === "create" && Boolean(result.elemento_adicional) === Boolean(result.checklist_elemento_id)) {
     throw new HttpError(422, "Indica exactamente un elemento del checklist o un elemento adicional.", "invalid_inventory_element_source");
   }
+  if (operation === "additional" && !result.elemento_adicional) throw new HttpError(422, "elemento_adicional es obligatorio.", "required_field");
   if (Object.hasOwn(input, "estado_codigo")) {
     const state = input.estado_codigo;
     if (state !== null && !["presente", "ausente", "no_aplica"].includes(String(state))) throw new HttpError(422, "estado_codigo debe ser presente, ausente, no_aplica o null.", "invalid_inventory_state");
     result.estado_codigo = state as InventoryElementInput["estado_codigo"];
   }
   if (Object.hasOwn(input, "observaciones")) result.observaciones = text(input.observaciones, "observaciones");
-  if (!Object.hasOwn(input, "estado_codigo") && !Object.hasOwn(input, "observaciones") && !Object.hasOwn(input, "elemento_adicional")) throw new HttpError(400, "Envía al menos un campo para actualizar.", "empty_update");
+  if (operation === "update" && !Object.hasOwn(input, "estado_codigo") && !Object.hasOwn(input, "observaciones")) throw new HttpError(400, "Envía al menos un campo para actualizar.", "empty_update");
   return result;
 }
 export function validateInventoryCreate(value: unknown): InventoryCreateInput {
   const input = obj(value, "inventario"); keys(input, ["checklist_version_id", "elementos"]);
   if (!Array.isArray(input.elementos)) throw new HttpError(422, "inventario.elementos debe ser una lista.", "invalid_field");
-  const elementos = input.elementos.map((element) => validateInventoryElement(element, true));
+  const elementos = input.elementos.map((element) => validateInventoryElement(element, "create"));
   const catalogIds = elementos.flatMap((element) => element.checklist_elemento_id ? [element.checklist_elemento_id] : []);
   if (new Set(catalogIds).size !== catalogIds.length) throw new HttpError(422, "Un elemento del checklist no puede repetirse en la captura.", "duplicate_inventory_element");
   return { checklist_version_id: validateUuid(String(input.checklist_version_id ?? ""), "checklist_version_id"), elementos };

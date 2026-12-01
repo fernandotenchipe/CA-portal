@@ -1,18 +1,20 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { usePortalAuth } from "@/components/portal-auth";
 import { Icon } from "@/components/icon";
-import { addInventarioItem, ApiError, createInventarioHoja, getInventarioChecklists, type AceptacionHoja, type ChecklistVersion, type DocumentoCorto, type EstadoInventario, type EvidenciaHoja, type InventarioHoja, type InventarioItem, type RecepcionHoja, updateInventarioItem, updateRecepcionHoja } from "@/lib/api";
+import { InventoryCaptureList } from "@/components/inventory-capture-list";
+import { addInventarioItem, ApiError, createInventarioHoja, getInventarioChecklists, type AceptacionHoja, type ChecklistVersion, type DocumentoCorto, type EstadoInventario, type EvidenciaHoja, type InventarioHoja, type RecepcionHoja, updateInventarioItem, updateRecepcionHoja } from "@/lib/api";
 import { emptyRecepcionDraft, mapHojaError, toReceptionUpdatePayload, validateRecepcionDraft, type RecepcionDraft } from "@/lib/hojas-form";
+import { countCapturedInventoryItems, draftFromInventoryItem, draftsFromInventory, getDirtyInventoryChanges, orderInventoryItems, patchInventoryDraft, saveInventoryChanges } from "@/lib/inventario-form";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 
-const stateOptions: Array<{ value: EstadoInventario | ""; label: string }> = [
-  { value: "", label: "Sin capturar" },
-  { value: "presente", label: "Presente" },
-  { value: "ausente", label: "Ausente" },
-  { value: "no_aplica", label: "No aplica" },
+const stateOptions: Array<{ value: EstadoInventario | null; label: string; accessibleLabel: string }> = [
+  { value: null, label: "Sin capturar", accessibleLabel: "Sin capturar" },
+  { value: "presente", label: "Sí", accessibleLabel: "Sí, presente" },
+  { value: "ausente", label: "No", accessibleLabel: "No, ausente" },
+  { value: "no_aplica", label: "N/A", accessibleLabel: "No aplica" },
 ];
 
 function draftFromReception(reception: RecepcionHoja | null | undefined): RecepcionDraft {
@@ -46,7 +48,7 @@ function readableError(error: unknown, operation: "edit" | "create" = "edit"): {
   return { status: 0, message: "No se pudo completar la operación. Revisa la conexión e inténtalo de nuevo." };
 }
 
-export function HojaFisicaPanel({ documento, canEdit, onChanged }: { documento: DocumentoCorto; canEdit: boolean; onChanged: () => void }) {
+export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInventoryUnsavedChange, onInventorySavingChange }: { documento: DocumentoCorto; canEdit: boolean; onChanged: () => void; children?: ReactNode; onInventoryUnsavedChange?: (unsaved: boolean) => void; onInventorySavingChange?: (saving: boolean) => void }) {
   const router = useRouter();
   const { signOut } = usePortalAuth();
   const closed = documento.estado_trabajo !== "en_construccion" || Boolean(documento.cancelado_en);
@@ -57,17 +59,20 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged }: { documento: 
   const [checklistError, setChecklistError] = useState("");
   const [checklistLoading, setChecklistLoading] = useState(true);
   const [inventory, setInventory] = useState<InventarioHoja | null>(documento.inventario ?? null);
+  const [inventoryDrafts, setInventoryDrafts] = useState(() => draftsFromInventory(documento.inventario?.elementos ?? []));
+  const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
+  const [inventoryProgress, setInventoryProgress] = useState<{ completed: number; total: number } | null>(null);
   const [selectedVersion, setSelectedVersion] = useState("");
   const [acceptances] = useState<AceptacionHoja[]>(documento.aceptaciones ?? []);
   const [evidence] = useState<EvidenciaHoja[]>(documento.evidencias ?? []);
   const [savingReception, setSavingReception] = useState(false);
   const [savingInventory, setSavingInventory] = useState(false);
-  const [savingItem, setSavingItem] = useState<string | null>(null);
   const [addingItem, setAddingItem] = useState(false);
   const [receptionError, setReceptionError] = useState("");
   const [operationError, setOperationError] = useState("");
   const [success, setSuccess] = useState("");
   const [fuelError, setFuelError] = useState("");
+  const [showAdditionalForm, setShowAdditionalForm] = useState(false);
   const [additional, setAdditional] = useState({ codigo: "", etiqueta: "", estado_codigo: "" as EstadoInventario | "", observaciones: "" });
   const inFlight = useRef(new Set<string>());
 
@@ -78,7 +83,12 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged }: { documento: 
       try {
         const token = await accessToken();
         const rows = await getInventarioChecklists({ accessToken: token, signal: controller.signal });
-        if (active) { setChecklists(rows); setChecklistError(""); }
+        if (active) {
+          setChecklists(rows);
+          setChecklistError("");
+          const general = rows.find((row) => row.codigo === "CA_GENERAL");
+          if (general) setSelectedVersion((current) => current || general.id);
+        }
       } catch (cause) {
         if (!active || controller.signal.aborted) return;
         const mapped = readableError(cause);
@@ -91,7 +101,40 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged }: { documento: 
   }, [router, signOut]);
 
   const checklist = useMemo(() => checklists.find((item) => item.id === inventory?.checklist_version_id) ?? null, [checklists, inventory?.checklist_version_id]);
+  const inventoryElements = useMemo(() => orderInventoryItems(inventory?.elementos ?? [], checklist?.elementos), [inventory?.elementos, checklist?.elementos]);
+  const inventoryChanges = useMemo(() => getDirtyInventoryChanges(inventoryElements, inventoryDrafts), [inventoryElements, inventoryDrafts]);
   const snapshot = reception;
+
+  useEffect(() => { onInventoryUnsavedChange?.(inventoryChanges.length > 0); }, [inventoryChanges.length, onInventoryUnsavedChange]);
+  useEffect(() => { onInventorySavingChange?.(savingInventory); }, [savingInventory, onInventorySavingChange]);
+
+  useEffect(() => {
+    if (!inventoryChanges.length && !savingInventory) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const guardNavigation = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest("a[href]");
+      const href = anchor?.getAttribute("href");
+      if (!href || href.startsWith("#")) return;
+      let destination: URL;
+      try { destination = new URL(href, window.location.href); } catch { return; }
+      if (destination.origin !== window.location.origin || destination.pathname === window.location.pathname) return;
+      if (savingInventory) {
+        event.preventDefault(); event.stopPropagation();
+        window.alert("El inventario se está guardando. Espera a que termine antes de cambiar de pantalla.");
+        return;
+      }
+      if (window.confirm("Hay cambios del inventario sin guardar. Si sales ahora, esos cambios se descartarán. ¿Quieres salir de todas formas?")) return;
+      event.preventDefault(); event.stopPropagation();
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    document.addEventListener("click", guardNavigation, true);
+    return () => { window.removeEventListener("beforeunload", beforeUnload); document.removeEventListener("click", guardNavigation, true); };
+  }, [inventoryChanges.length, savingInventory]);
 
   async function saveReception(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -119,29 +162,39 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged }: { documento: 
     try {
       const token = await accessToken();
       const created = await createInventarioHoja({ accessToken: token, documentoId: documento.id, checklistVersionId: selectedVersion });
-      setInventory(created); setSuccess("El inventario quedó inicializado. Los elementos siguen sin capturar hasta que marques su estado."); onChanged();
+      setInventory(created); setInventoryDrafts(draftsFromInventory(created.elementos)); setItemErrors({}); setSuccess("El inventario quedó inicializado. Los elementos siguen sin capturar hasta que marques su estado."); onChanged();
     } catch (cause) {
       const mapped = readableError(cause, "create"); setOperationError(mapped.message);
       if (mapped.status === 401) { await signOut(); router.replace("/login"); }
     } finally { inFlight.current.delete("inventory"); setSavingInventory(false); }
   }
 
-  async function saveInventoryItem(item: InventarioItem, form: HTMLFormElement) {
-    if (!editable || savingItem || inFlight.current.has(item.id)) return;
-    const data = new FormData(form);
-    const state = String(data.get("estado_codigo") ?? "") as EstadoInventario | "";
-    const note = String(data.get("observaciones") ?? "").trim();
-    if (item.estado_codigo === (state || null) && (item.observaciones ?? "") === note) return;
-    inFlight.current.add(item.id); setSavingItem(item.id); setOperationError("");
+  async function saveInventoryBatch() {
+    if (!editable || !inventory || !inventoryChanges.length || savingInventory || inFlight.current.has("inventory-batch")) return;
+    inFlight.current.add("inventory-batch"); setSavingInventory(true); setInventoryProgress({ completed: 0, total: inventoryChanges.length }); setOperationError(""); setSuccess("");
     try {
       const token = await accessToken();
-      const saved = await updateInventarioItem({ accessToken: token, documentoId: documento.id, itemId: item.id, payload: { estado_codigo: state || null, observaciones: note || null } });
-      setInventory((current) => current ? { ...current, elementos: current.elementos.map((row) => row.id === saved.id ? saved : row) } : current);
-      setSuccess("El elemento del inventario se actualizó."); onChanged();
+      const result = await saveInventoryChanges(inventoryChanges, (change) => updateInventarioItem({ accessToken: token, documentoId: documento.id, itemId: change.id, payload: change.payload }), (completed, total) => setInventoryProgress({ completed, total }), 4);
+      if (result.saved.length) {
+        const savedById = new Map(result.saved.map(({ id, value }) => [id, value]));
+        setInventory((current) => current ? { ...current, elementos: current.elementos.map((row) => savedById.get(row.id) ?? row) } : current);
+        setInventoryDrafts((current) => {
+          const next = { ...current };
+          for (const { id, value } of result.saved) next[id] = draftFromInventoryItem(value);
+          return next;
+        });
+        onChanged();
+      }
+      setItemErrors(Object.fromEntries(result.failed.map(({ id, error: cause }) => [id, readableError(cause).message])));
+      if (result.failed.length) setOperationError(`${result.failed.length} elemento${result.failed.length === 1 ? "" : "s"} no se pudo${result.failed.length === 1 ? "" : "dieron"} guardar. Los cambios pendientes siguen en pantalla; vuelve a intentar para reintentar solo esos elementos.`);
+      else setSuccess(`${result.saved.length} cambio${result.saved.length === 1 ? "" : "s"} de inventario guardado${result.saved.length === 1 ? "" : "s"}.`);
     } catch (cause) {
-      const mapped = readableError(cause); setOperationError(mapped.message);
-      if (mapped.status === 401) { await signOut(); router.replace("/login"); }
-    } finally { inFlight.current.delete(item.id); setSavingItem(null); }
+      const mapped = readableError(cause);
+      setItemErrors(Object.fromEntries(inventoryChanges.map(({ id }) => [id, mapped.message])));
+      setOperationError(`No se inició el guardado del inventario. Los cambios siguen en pantalla: ${mapped.message}`);
+    } finally {
+      inFlight.current.delete("inventory-batch"); setSavingInventory(false); setInventoryProgress(null);
+    }
   }
 
   async function addAdditionalItem(event: FormEvent<HTMLFormElement>) {
@@ -153,6 +206,8 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged }: { documento: 
       const token = await accessToken();
       const row = await addInventarioItem({ accessToken: token, documentoId: documento.id, payload: { elemento_adicional: { codigo: additional.codigo.trim(), etiqueta: additional.etiqueta.trim() }, estado_codigo: additional.estado_codigo || null, observaciones: additional.observaciones.trim() || null } });
       setInventory((current) => current ? { ...current, elementos: [...current.elementos, row] } : current);
+      setInventoryDrafts((current) => ({ ...current, [row.id]: draftFromInventoryItem(row) }));
+      setItemErrors((current) => { const next = { ...current }; delete next[row.id]; return next; });
       setAdditional({ codigo: "", etiqueta: "", estado_codigo: "", observaciones: "" }); setSuccess("El elemento adicional se agregó."); onChanged();
     } catch (cause) {
       const mapped = readableError(cause); setOperationError(mapped.message);
@@ -160,20 +215,35 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged }: { documento: 
     } finally { inFlight.current.delete("additional"); setAddingItem(false); }
   }
 
-  const snapshotValues: Array<[string, string | number | null | undefined]> = [
-    ["Cliente al recibir", snapshot?.cliente_nombre_snapshot], ["Teléfono", snapshot?.cliente_telefono_snapshot], ["Correo", snapshot?.cliente_correo_snapshot],
+  const generalValues: Array<[string, string | number | null | undefined]> = [
+    ["Folio físico", documento.folio_fisico], ["Fecha de la hoja", documento.fecha_documento],
+    ["Agencia", snapshot?.agencia], ["Vendedor", snapshot?.vendedor], ["Cliente al recibir", snapshot?.cliente_nombre_snapshot],
+    ["Teléfono al recibir", snapshot?.cliente_telefono_snapshot], ["Correo al recibir", snapshot?.cliente_correo_snapshot],
+  ];
+  const vehicleValues: Array<[string, string | number | null | undefined]> = [
     ["Tipo de camión", snapshot?.tipo_camion_snapshot], ["Marca", snapshot?.marca_snapshot], ["Modelo", snapshot?.modelo_snapshot], ["Año", snapshot?.anio_snapshot],
     ["Número de serie", snapshot?.numero_serie_snapshot], ["Placas", snapshot?.placas_snapshot], ["Color", snapshot?.color_snapshot], ["Chasis", snapshot?.chasis_snapshot],
   ];
 
   return <div className="hoja-fisica-stack">
+    <section aria-labelledby="general-title" className="panel hoja-physical-panel">
+      <div className="panel-header"><div><p className="page-eyebrow">A · Hoja de Trabajo</p><h2 id="general-title">Información general</h2><p>Identificación de la hoja y datos guardados al momento de la recepción.</p></div></div>
+      {!snapshot && <div className="hoja-history-note"><Icon name="info" size={16} /><span>Esta hoja no tiene snapshots de recepción. Los datos históricos no se completan con los maestros actuales.</span></div>}
+      <dl className="hoja-snapshot-grid">{generalValues.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>)}<div><dt>Persona que recibió</dt><dd>{display(snapshot?.recibido_por_nombre)}</dd></div></dl>
+    </section>
+
+    <section aria-labelledby="vehicle-title" className="panel hoja-physical-panel">
+      <div className="panel-header"><div><p className="page-eyebrow">B · Identificación</p><h2 id="vehicle-title">Datos del camión</h2><p>Snapshot del vehículo correspondiente a esta Hoja de Trabajo.</p></div></div>
+      <dl className="hoja-snapshot-grid">{vehicleValues.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>)}</dl>
+    </section>
+    {children}
+
     <section aria-labelledby="recepcion-title" className="panel hoja-physical-panel">
-      <div className="panel-header"><div><p className="page-eyebrow">Registro histórico</p><h2 id="recepcion-title">Recepción y vehículo</h2><p>Los datos de cliente y unidad mostrados aquí son los snapshots guardados para esta hoja.</p></div><span className={`status-pill ${closed ? "hoja-state is-done" : "hoja-state is-progress"}`}><i className="status-dot" />{closed ? "Solo lectura" : "Recepción"}</span></div>
+      <div className="panel-header"><div><p className="page-eyebrow">D · Ingreso</p><h2 id="recepcion-title">Recepción del vehículo</h2><p>Condiciones y combustible capturados para esta recepción.</p></div><span className={`status-pill ${closed ? "hoja-state is-done" : "hoja-state is-progress"}`}><i className="status-dot" />{closed ? "Solo lectura" : "Recepción"}</span></div>
       {!snapshot && <div className="hoja-history-note"><Icon name="info" size={16} /><span>Esta hoja anterior no tiene recepción histórica registrada. Al capturar datos ahora, el backend creará sus snapshots con los maestros actuales; no se presentarán como datos originales.</span></div>}
-      <div className="hoja-snapshot-grid">{snapshotValues.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>)}</div>
       <form className="hoja-physical-form" onSubmit={(event) => void saveReception(event)}>
         <div className="hoja-section-heading"><span>Datos capturados en recepción</span><small>{closed ? "Bloqueados al cerrar la hoja" : "Opcionales"}</small></div>
-        <div className="cliente-form-fields hoja-form-fields">
+        <div className="cliente-form-fields hoja-form-fields hoja-reception-fields">
           <div className="cliente-form-field"><label htmlFor="recepcion-agencia">Agencia</label><input disabled={!editable || savingReception} id="recepcion-agencia" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, agencia: event.currentTarget.value }))} value={receptionDraft.agencia} /></div>
           <div className="cliente-form-field"><label htmlFor="recepcion-vendedor">Vendedor</label><input disabled={!editable || savingReception} id="recepcion-vendedor" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, vendedor: event.currentTarget.value }))} value={receptionDraft.vendedor} /></div>
           <div className="cliente-form-field"><label htmlFor="recepcion-combustible">Tipo de combustible</label><input disabled={!editable || savingReception} id="recepcion-combustible" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, tipo_combustible: event.currentTarget.value }))} value={receptionDraft.tipo_combustible} /></div>
@@ -185,24 +255,38 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged }: { documento: 
         {receptionError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{receptionError}</p></div>}
         {editable && <div className="hoja-inline-actions"><button className="button-primary" disabled={savingReception} type="submit">{savingReception ? "Guardando recepción…" : "Guardar recepción"}</button></div>}
       </form>
-      {snapshot && <p className="hoja-entry-summary"><strong>Agencia:</strong> {display(snapshot.agencia)} <span>·</span> <strong>Vendedor:</strong> {display(snapshot.vendedor)} <span>·</span> <strong>Recibió:</strong> {display(snapshot.recibido_por_nombre)}</p>}
-      {snapshot && (snapshot.persona_entrega_nombre || snapshot.persona_recibe_vehiculo_nombre || documento.finalizado_en || snapshot.observaciones_entrega) && <div className="hoja-delivery-summary"><div><dt>Persona que entrega</dt><dd>{display(snapshot.persona_entrega_nombre)}</dd></div><div><dt>Persona que recibe</dt><dd>{display(snapshot.persona_recibe_vehiculo_nombre)}</dd></div><div><dt>Fecha y hora de finalización (automática)</dt><dd>{documento.finalizado_en ? new Date(documento.finalizado_en).toLocaleString("es-MX") : "Sin finalizar"}</dd></div>{snapshot.observaciones_entrega && <div className="delivery-notes"><dt>Observaciones de entrega</dt><dd>{snapshot.observaciones_entrega}</dd></div>}</div>}
     </section>
 
     <section aria-labelledby="inventory-title" className="panel hoja-physical-panel">
-      <div className="panel-header"><div><p className="page-eyebrow">Checklist versionado</p><h2 id="inventory-title">Inventario de accesorios</h2><p>“Sin capturar” conserva el valor desconocido; no equivale a ausente.</p></div><span className="status-pill">{inventory ? `${inventory.elementos.length} elementos` : "No iniciado"}</span></div>
+      <div className="panel-header"><div><p className="page-eyebrow">E · Checklist versionado</p><h2 id="inventory-title">Inventario de accesorios</h2><p>“Sin capturar” conserva el valor desconocido; no equivale a ausente.</p></div><span className="status-pill">{inventory ? `${countCapturedInventoryItems(inventoryElements)} de ${inventoryElements.length} capturados` : "No iniciado"}</span></div>
       {checklistError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{checklistError}</p></div>}
-      {!inventory && (checklistLoading ? <p className="hoja-muted-line">Consultando plantillas publicadas…</p> : checklistError ? <p className="hoja-muted-line">No se pudo confirmar si hay plantillas disponibles. El inventario no se inicializó.</p> : checklists.length ? <div className="hoja-start-inventory"><label className="cliente-form-field" htmlFor="inventory-version"><span>Versión aprobada</span><select disabled={!editable || savingInventory} id="inventory-version" onChange={(event) => setSelectedVersion(event.currentTarget.value)} value={selectedVersion}><option value="">Selecciona una plantilla</option>{checklists.map((row) => <option key={row.id} value={row.id}>{row.nombre} · v{row.version}</option>)}</select></label><button className="button-primary" disabled={!editable || !selectedVersion || savingInventory} onClick={() => void startInventory()} type="button">{savingInventory ? "Inicializando…" : "Iniciar inventario"}</button></div> : <div className="hoja-empty-notice"><Icon name="clipboard" size={19} /><div><strong>No hay plantillas publicadas</strong><p>El inventario podrá iniciarse cuando el checklist aprobado esté disponible. No se muestran accesorios inventados.</p></div></div>)}
+      {!inventory && (checklistLoading ? <p className="hoja-muted-line">Consultando plantillas publicadas…</p> : checklistError ? <p className="hoja-muted-line">No se pudo confirmar si hay plantillas disponibles. El inventario no se inicializó.</p> : checklists.length ? <div className="hoja-start-inventory"><label className="cliente-form-field" htmlFor="inventory-version"><span>Plantilla</span><select disabled={!editable || savingInventory} id="inventory-version" onChange={(event) => setSelectedVersion(event.currentTarget.value)} value={selectedVersion}><option value="">Selecciona una plantilla</option>{checklists.map((row) => <option key={row.id} value={row.id}>{row.nombre}</option>)}</select></label><button className="button-primary" disabled={!editable || !selectedVersion || savingInventory} onClick={() => void startInventory()} type="button">{savingInventory ? "Inicializando…" : "Iniciar inventario"}</button></div> : <div className="hoja-empty-notice"><Icon name="clipboard" size={19} /><div><strong>No hay plantillas publicadas</strong><p>El inventario podrá iniciarse cuando el checklist aprobado esté disponible. No se muestran accesorios inventados.</p></div></div>)}
       {inventory && <>
-        <p className="hoja-inventory-version">Versión utilizada: <strong>{checklist ? `${checklist.nombre} · v${checklist.version}` : inventory.checklist_version_id}</strong></p>
-        <div className="hoja-inventory-list">{inventory.elementos.map((item) => <form className="hoja-inventory-row" key={item.id} onSubmit={(event) => { event.preventDefault(); void saveInventoryItem(item, event.currentTarget); }}>
-          <div className="hoja-inventory-name"><strong>{item.etiqueta_snapshot}</strong><small>{item.codigo_snapshot}{item.checklist_elemento_id ? " · Checklist" : " · Adicional"}</small></div>
-          <label><span>Estado</span><select defaultValue={item.estado_codigo ?? ""} disabled={!editable || savingItem === item.id} name="estado_codigo">{stateOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-          <label className="hoja-inventory-observations"><span>Observaciones</span><input defaultValue={item.observaciones ?? ""} disabled={!editable || savingItem === item.id} name="observaciones" placeholder="Daños u otras notas" /></label>
-          {editable && <button className="button-secondary" disabled={savingItem === item.id} type="submit">{savingItem === item.id ? "Guardando…" : "Guardar"}</button>}
-        </form>)}</div>
-        {editable && <form className="hoja-add-inventory" onSubmit={(event) => void addAdditionalItem(event)}><div className="hoja-section-heading"><span>Agregar otro accesorio</span><small>Opcional</small></div><div className="hoja-add-inventory-grid"><label><span>Código</span><input maxLength={100} onChange={(event) => setAdditional((row) => ({ ...row, codigo: event.currentTarget.value }))} value={additional.codigo} /></label><label><span>Descripción</span><input maxLength={250} onChange={(event) => setAdditional((row) => ({ ...row, etiqueta: event.currentTarget.value }))} value={additional.etiqueta} /></label><label><span>Estado</span><select onChange={(event) => setAdditional((row) => ({ ...row, estado_codigo: event.currentTarget.value as EstadoInventario | "" }))} value={additional.estado_codigo}>{stateOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label><label><span>Observaciones</span><input onChange={(event) => setAdditional((row) => ({ ...row, observaciones: event.currentTarget.value }))} value={additional.observaciones} /></label></div><button className="button-secondary" disabled={addingItem} type="submit">{addingItem ? "Agregando…" : "Agregar accesorio"}</button></form>}
+        <p className="hoja-inventory-version">Versión utilizada: <strong>{checklist ? checklist.nombre : "Versión histórica no disponible"}</strong></p>
+        {checklistLoading && !checklist && <p className="hoja-muted-line">Cargando el orden oficial de la plantilla…</p>}
+        {!checklistLoading && checklistError && <p className="hoja-inventory-warning">No se pudo cargar el orden de la plantilla; se conserva el orden recibido por la API.</p>}
+        {editable && <div className="hoja-inventory-toolbar"><div aria-live="polite">{inventoryProgress ? `Guardando ${inventoryProgress.completed} de ${inventoryProgress.total}…` : inventoryChanges.length ? `${inventoryChanges.length} elemento${inventoryChanges.length === 1 ? "" : "s"} con cambios pendientes` : "Sin cambios pendientes"}</div><button className="button-primary" disabled={!inventoryChanges.length || savingInventory} onClick={() => void saveInventoryBatch()} type="button">{savingInventory ? "Guardando inventario…" : "Guardar inventario"}</button></div>}
+        {editable && <p className="hoja-inventory-save-note">Cada elemento se guarda mediante una solicitud independiente. Si alguno falla, los demás cambios completados permanecen guardados.</p>}
+        {(!checklistLoading || checklist) && <InventoryCaptureList disabled={!editable || savingInventory} onObservationsChange={(id, observations) => {
+          const item = inventoryElements.find((row) => row.id === id); if (!item) return;
+          setInventoryDrafts((current) => ({ ...current, [id]: patchInventoryDraft(current[id] ?? draftFromInventoryItem(item), { observaciones: observations }) }));
+          setItemErrors((current) => { const next = { ...current }; delete next[id]; return next; });
+        }} onStateChange={(id, state) => {
+          const item = inventoryElements.find((row) => row.id === id); if (!item) return;
+          setInventoryDrafts((current) => ({ ...current, [id]: patchInventoryDraft(current[id] ?? draftFromInventoryItem(item), { estado_codigo: state }) }));
+          setItemErrors((current) => { const next = { ...current }; delete next[id]; return next; }); setOperationError(""); setSuccess("");
+        }} rows={inventoryElements.map((item) => {
+          const draft = inventoryDrafts[item.id] ?? draftFromInventoryItem(item);
+          return { id: item.id, label: item.etiqueta_snapshot, state: draft.estado_codigo, observations: draft.observaciones, additional: !item.checklist_elemento_id };
+        })} />}
+        {Object.entries(itemErrors).filter(([, message]) => Boolean(message)).map(([id, message]) => <p className="hoja-inventory-item-error" key={id} role="alert">{inventoryElements.find((item) => item.id === id)?.etiqueta_snapshot ?? "Elemento"}: {message}</p>)}
+        {editable && <div className="hoja-add-inventory"><button aria-expanded={showAdditionalForm} className="button-secondary" disabled={addingItem || savingInventory} onClick={() => setShowAdditionalForm((open) => !open)} type="button">{showAdditionalForm ? "Cerrar formulario" : "Agregar accesorio adicional"}</button>{showAdditionalForm && <form onSubmit={(event) => void addAdditionalItem(event)}><div className="hoja-add-inventory-grid"><label><span>Código</span><input maxLength={100} onChange={(event) => setAdditional((row) => ({ ...row, codigo: event.currentTarget.value }))} value={additional.codigo} /></label><label><span>Descripción</span><input maxLength={250} onChange={(event) => setAdditional((row) => ({ ...row, etiqueta: event.currentTarget.value }))} value={additional.etiqueta} /></label><label><span>Estado</span><select onChange={(event) => setAdditional((row) => ({ ...row, estado_codigo: event.currentTarget.value as EstadoInventario | "" }))} value={additional.estado_codigo}>{stateOptions.map((option) => <option key={`${option.label}-${option.value ?? "null"}`} value={option.value ?? ""}>{option.label}</option>)}</select></label><label><span>Observaciones</span><input onChange={(event) => setAdditional((row) => ({ ...row, observaciones: event.currentTarget.value }))} value={additional.observaciones} /></label></div><button className="button-primary" disabled={addingItem} type="submit">{addingItem ? "Agregando…" : "Guardar accesorio adicional"}</button></form>}</div>}
       </>}
+    </section>
+
+    <section aria-labelledby="delivery-title" className="panel hoja-physical-panel">
+      <div className="panel-header"><div><p className="page-eyebrow">F · Cierre</p><h2 id="delivery-title">Cierre y entrega</h2><p>La fecha de finalización la registra PostgreSQL. Los datos de entrega son opcionales.</p></div><span className={`status-pill ${closed ? "hoja-state is-done" : "hoja-state is-progress"}`}><i className="status-dot" />{closed ? "Finalizada" : "Pendiente"}</span></div>
+      <dl className="hoja-delivery-summary"><div><dt>Persona que entrega</dt><dd>{display(snapshot?.persona_entrega_nombre)}</dd></div><div><dt>Persona que recibe el vehículo</dt><dd>{display(snapshot?.persona_recibe_vehiculo_nombre)}</dd></div><div><dt>Fecha y hora de finalización</dt><dd>{documento.finalizado_en ? new Date(documento.finalizado_en).toLocaleString("es-MX") : "Sin finalizar"}</dd></div><div className="delivery-notes"><dt>Observaciones de entrega</dt><dd>{display(snapshot?.observaciones_entrega)}</dd></div></dl>
     </section>
 
     <section className="hoja-acceptance-evidence-grid">

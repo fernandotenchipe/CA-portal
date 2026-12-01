@@ -6,7 +6,7 @@ import { env } from "../../config/env.js";
 import { withActorTransaction } from "../../services/actor-transaction.js";
 import { getDatabasePool } from "../../services/database.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
-import { validateAcceptance, validateEvidenceUpload, validateHandoff, validateInventoryCreate, validateInventoryElement, validateReception, type InventoryElementInput } from "./fisica-validation.js";
+import { validateAcceptance, validateEvidenceUpload, validateInventoryCreate, validateInventoryElement, validateReception, type InventoryElementInput } from "./fisica-validation.js";
 
 type SqlConnection = Pick<Pool, "query" | "connect">;
 type Executor = Pick<PoolClient, "query">;
@@ -96,7 +96,7 @@ export class FisicaRepository {
     return result.rows;
   }
   async updateInventoryElement(documentId: string, elementId: string, raw: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown> | null> {
-    const input = validateInventoryElement(raw, false);
+    const input = validateInventoryElement(raw, "update");
     return withActorTransaction(actor, async (client) => {
       const doc = await this.lockEditableDocument(client, documentId); if (!doc) return null;
       const existing = await client.query<Record<string, unknown>>(`SELECT e.id FROM public.documentos_cortos_inventario_elementos e
@@ -115,7 +115,7 @@ export class FisicaRepository {
     }, this.pool());
   }
   private async insertElement(client: Executor, inventoryId: string, versionId: string, item: InventoryElementInput): Promise<void> {
-    let code = item.elemento_adicional?.codigo; let label = item.elemento_adicional?.etiqueta; let catalogId: string | null = null;
+    const code = item.elemento_adicional?.codigo; const label = item.elemento_adicional?.etiqueta; let catalogId: string | null = null;
     if (!item.elemento_adicional) {
       const row = await client.query<{ id: string }>("SELECT id FROM public.inventario_checklist_elementos WHERE id=$1::uuid AND version_id=$2::uuid", [item.checklist_elemento_id, versionId]);
       if (!row.rows[0]) throw new HttpError(422, "El elemento no pertenece a la versión seleccionada.", "checklist_element_mismatch");
@@ -139,7 +139,7 @@ export class FisicaRepository {
     return { ...head.rows[0], elementos: items.rows };
   }
   async addInventoryElement(documentId: string, raw: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown>> {
-    const input = validateInventoryElement(raw, true);
+    const input = validateInventoryElement(raw, "additional");
     if (!input.elemento_adicional) throw new HttpError(422, "elemento_adicional es obligatorio.", "required_field");
     const additional = input.elemento_adicional;
     return withActorTransaction(actor, async (client) => {
@@ -264,7 +264,12 @@ export class FisicaRepository {
     return false;
   }
   private async compensateUnconfirmedUpload(path: string): Promise<void> {
-    await this.storage().remove([path]).catch(() => undefined);
+    try {
+      const result = await this.storage().remove([path]);
+      if (result.error) throw new Error("Storage remove failed.");
+    } catch {
+      throw new HttpError(502, "No se pudo retirar de Storage un archivo rechazado; requiere revisión operativa.", "storage_cleanup_failed");
+    }
   }
   private async lockEditableDocument(client: Executor, documentId: string): Promise<{ estado_trabajo: string; cancelado_en: unknown } | null> {
     const result = await client.query<{ estado_trabajo: string; cancelado_en: unknown }>("SELECT estado_trabajo,cancelado_en FROM public.documentos_cortos WHERE id=$1::uuid FOR UPDATE", [documentId]);

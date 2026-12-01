@@ -11,7 +11,9 @@
     "test:auth-callback": "node --experimental-strip-types src/app/auth/accept-invite/auth-callback.test.ts",
     "test:clientes-form": "node --experimental-strip-types src/lib/clientes-form.test.ts",
     "test:unidades": "node --experimental-strip-types src/lib/unidades-form.test.ts",
-    "test:hojas-form": "node --experimental-strip-types src/lib/hojas-form.test.ts"
+    "test:hojas-form": "node --experimental-strip-types src/lib/hojas-form.test.ts",
+    "test:hoja-print": "node --experimental-strip-types src/lib/hoja-print.test.ts",
+    "test:inventario-form": "node --experimental-strip-types src/lib/inventario-form.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",

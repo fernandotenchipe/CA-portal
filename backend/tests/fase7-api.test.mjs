@@ -25,8 +25,8 @@ function modules() {
     async createInventory(documentId, input, user) { const validated = validateInventoryCreate(input); calls.push(["inventory.create", documentId, validated, user.id]); return validated; },
     async getChecklists() { calls.push(["checklists"]); return []; },
     async getInventoryStates() { return [{ codigo: "presente" }, { codigo: "ausente" }, { codigo: "no_aplica" }]; },
-    async updateInventoryElement(documentId, elementId, input, user) { const validated = validateInventoryElement(input, false); calls.push(["inventory.update", documentId, elementId, validated, user.id]); return validated; },
-    async addInventoryElement(documentId, input, user) { const validated = validateInventoryElement(input, true); calls.push(["inventory.add", documentId, validated, user.id]); return validated; },
+    async updateInventoryElement(documentId, elementId, input, user) { const validated = validateInventoryElement(input, "update"); calls.push(["inventory.update", documentId, elementId, validated, user.id]); return validated; },
+    async addInventoryElement(documentId, input, user) { const validated = validateInventoryElement(input, "additional"); calls.push(["inventory.add", documentId, validated, user.id]); return validated; },
     async listAcceptances(documentId) { return []; },
     async createAcceptance(documentId, input, user) { const validated = validateAcceptance(input); calls.push(["acceptance.create", documentId, validated, user.id]); return validated; },
     async listEvidence(documentId) { return []; },
@@ -91,6 +91,68 @@ describe("API Fase 7: recepción, inventario y aceptación", () => {
       });
       assert.equal(invalid.status, 422);
       assert.equal(deps.calls.some(([name]) => name === "inventory.create"), false);
+    });
+  });
+  it("acepta elementos del checklist al crear la hoja y conserva capturas opcionales", async () => {
+    const deps = modules();
+    await withApp(deps, async (base) => {
+      const elements = Array.from({ length: 20 }, (_, index) => ({
+        checklist_elemento_id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        estado_codigo: ["presente", "ausente", "no_aplica", null][index % 4],
+        observaciones: index === 4 ? "Cristal estrellado" : null,
+      }));
+      const response = await req(`${base}/api/documentos-cortos`, "POST", {
+        folio_fisico: "INVENTARIO-20", unidad_id: unitId,
+        recepcion: { condiciones_ingreso: "Sin observaciones iniciales" },
+        inventario: { checklist_version_id: id, elementos: elements },
+      });
+      assert.equal(response.status, 201, JSON.stringify(await response.clone().json()));
+      const created = deps.calls.find(([name]) => name === "create")[1];
+      assert.equal(created.inventario.elementos.length, 20);
+      assert.deepEqual(created.inventario.elementos.map(({ estado_codigo }) => estado_codigo), elements.map(({ estado_codigo }) => estado_codigo));
+      assert.equal(created.inventario.elementos[4].observaciones, "Cristal estrellado");
+    });
+  });
+  it("permite omitir accesorios y rechaza un estado inválido antes de crear la hoja", async () => {
+    const deps = modules();
+    await withApp(deps, async (base) => {
+      const withoutItems = await req(`${base}/api/documentos-cortos`, "POST", {
+        folio_fisico: "INVENTARIO-VACIO", unidad_id: unitId,
+        inventario: { checklist_version_id: id, elementos: [] },
+      });
+      assert.equal(withoutItems.status, 201);
+      assert.deepEqual(deps.calls.find(([name, payload]) => name === "create" && payload.folio_fisico === "INVENTARIO-VACIO")[1].inventario.elementos, []);
+
+      const invalid = await req(`${base}/api/documentos-cortos`, "POST", {
+        folio_fisico: "INVENTARIO-INVALIDO", unidad_id: unitId,
+        inventario: { checklist_version_id: id, elementos: [{ checklist_elemento_id: "00000000-0000-4000-8000-000000000001", estado_codigo: "dañado" }] },
+      });
+      assert.equal(invalid.status, 422);
+      assert.equal(deps.calls.some(([name, payload]) => name === "create" && payload.folio_fisico === "INVENTARIO-INVALIDO"), false);
+    });
+  });
+  it("acepta relaciones del checklist solo en creación y las protege en agregar/actualizar", async () => {
+    const deps = modules();
+    const elementId = "00000000-0000-4000-8000-000000000001";
+    await withApp(deps, async (base) => {
+      const create = await req(`${base}/api/documentos-cortos`, "POST", {
+        folio_fisico: "INVENTARIO-RELACION", unidad_id: unitId,
+        inventario: { checklist_version_id: id, elementos: [{ checklist_elemento_id: elementId, estado_codigo: "presente", observaciones: null }] },
+      });
+      assert.equal(create.status, 201);
+
+      const add = await req(`${base}/api/documentos-cortos/${id}/inventario/elementos`, "POST", {
+        checklist_elemento_id: elementId, estado_codigo: "presente",
+      });
+      assert.equal(add.status, 400);
+      assert.equal((await add.json()).error, "No se permite cambiar un elemento del checklist por esta operación.");
+
+      const update = await req(`${base}/api/documentos-cortos/${id}/inventario/elementos/${elementId}`, "PATCH", {
+        checklist_elemento_id: elementId, estado_codigo: "ausente",
+      });
+      assert.equal(update.status, 400);
+      assert.equal((await update.json()).error, "No se permite cambiar un elemento del checklist por esta operación.");
+      assert.equal(deps.calls.some(([name]) => name === "inventory.add" || name === "inventory.update"), false);
     });
   });
   it("captura y consulta recepción usando permisos existentes", async () => {

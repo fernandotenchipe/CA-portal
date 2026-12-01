@@ -95,4 +95,28 @@ describe("Repositorio de datos físicos de Fase 7", () => {
     }, actor), (error) => error.code === "unsupported_file_type");
     assert.equal(db.log.length, 0);
   });
+
+  it("reporta si falla la limpieza de un objeto rechazado por Storage", async () => {
+    const db = pool((sql) => {
+      if (sql.includes("SELECT id FROM public.documentos_cortos WHERE id=")) return { rows: [{ id: documentId }] };
+      return { rows: [] };
+    });
+    const removed = [];
+    const storage = {
+      async createSignedUploadUrl(path) { return { data: { signedUrl: "https://storage.invalid/upload", token: "temporary" }, error: null }; },
+      async info() { return { data: { contentType: "application/pdf", size: 20 }, error: null }; },
+      async remove(paths) { removed.push(...paths); return { data: null, error: { message: "private storage detail" } }; },
+    };
+    const repo = new FisicaRepository(db, storage);
+    const requested = await repo.requestEvidenceUpload(documentId, {
+      categoria: "fotografia", nombre_archivo: "test.png", tipo_contenido: "image/png",
+    }, actor);
+    await assert.rejects(
+      repo.confirmEvidence(documentId, requested.evidencia_id, requested.upload_ticket, actor),
+      (error) => error.code === "storage_cleanup_failed" && error.status === 502,
+    );
+    assert.equal(removed.length, 1);
+    assert.equal(removed[0].startsWith(`${documentId}/`), true);
+    assert.equal(db.log.some(({ sql }) => sql.includes("INSERT INTO public.evidencias")), false);
+  });
 });

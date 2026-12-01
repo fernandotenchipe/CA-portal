@@ -10,7 +10,7 @@ const navigation: { label: string; items: { href: string; label: string; icon: I
   { label: "General", items: [{ href: "/dashboard", label: "Panel principal", icon: "home" }] },
   { label: "Directorio", items: [{ href: "/clientes", label: "Clientes", icon: "users" }, { href: "/unidades", label: "Unidades", icon: "truck" }] },
   { label: "Operación", items: [{ href: "/hojas-de-trabajo", label: "Hojas de trabajo", icon: "clipboard" }, { href: "/fabricacion", label: "Órdenes de fabricación", icon: "factory" }] },
-  { label: "Sistema", items: [{ href: "/notificaciones", label: "Notificaciones", icon: "bell" }] },
+  { label: "Sistema", items: [{ href: "/notificaciones", label: "Notificaciones", icon: "bell" }, { href: "/mi-identidad", label: "Mi identidad (temporal)", icon: "shield" }] },
 ];
 
 function initials(name: string) {
