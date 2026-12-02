@@ -15,6 +15,23 @@ function pool(handler) {
 }
 
 describe("Repositorio de datos físicos de Fase 7", () => {
+  it("serializa BIGINT tamano_bytes como número en el listado de evidencias", async () => {
+    const db = pool((sql) => {
+      if (sql.includes("FROM public.documentos_cortos_archivos a JOIN public.evidencias e")) {
+        return { rows: [
+          { archivo_id: "file-synthetic", evidencia_id: evidenceId, categoria: "fotografia", descripcion: null, nombre_archivo: "storage-smoke-1x1.png", tipo_contenido: "image/png", tamano_bytes: "68", sha256: "49de3ddf16d6e7782676fe7e84eeece4d5a77d1941a7890c00cdf841f60a2da8", subida_en: "2026-12-01T12:00:00.000Z" },
+          { archivo_id: "file-historical", evidencia_id: "historic-evidence", categoria: "documento", descripcion: null, nombre_archivo: "historico.pdf", tipo_contenido: "application/pdf", tamano_bytes: null, sha256: null, subida_en: "2026-11-01T12:00:00.000Z" },
+        ] };
+      }
+      return { rows: [] };
+    });
+    const rows = await new FisicaRepository(db).listEvidence(documentId);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].tamano_bytes, 68);
+    assert.equal(typeof rows[0].tamano_bytes, "number");
+    assert.equal(rows[1].tamano_bytes, null, "se conservan metadatos históricos aún no capturados");
+  });
+
   it("rechaza una versión de checklist no publicada antes de crear inventario", async () => {
     const db = pool((sql) => {
       if (sql.includes("SELECT estado_trabajo,cancelado_en")) return { rows: [{ estado_trabajo: "en_construccion", cancelado_en: null }] };

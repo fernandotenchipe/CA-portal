@@ -21,8 +21,8 @@ export class FisicaRepository {
   private pool(): SqlConnection { return this.injectedPool ?? getDatabasePool(); }
   private storage(): EvidenceStorage {
     if (this.injectedStorage) return this.injectedStorage;
-    if (!env.supabaseUrl || !env.supabaseServiceRoleKey) throw new HttpError(503, "La carga de evidencias no está configurada.", "storage_not_configured");
-    this.storageClient ??= createClient(env.supabaseUrl, env.supabaseServiceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
+    if (!env.supabaseUrl || !env.supabaseStorageKey) throw new HttpError(503, "La carga de evidencias no está configurada.", "storage_not_configured");
+    this.storageClient ??= createClient(env.supabaseUrl, env.supabaseStorageKey, { auth: { persistSession: false, autoRefreshToken: false } });
     return this.storageClient.storage.from(bucketName);
   }
 
@@ -174,7 +174,10 @@ export class FisicaRepository {
     const result = await this.pool().query<Record<string, unknown>>(`SELECT a.id AS archivo_id,e.id AS evidencia_id,a.categoria,a.descripcion,e.nombre_archivo,e.tipo_contenido,e.tamano_bytes,e.sha256,e.subida_en
       FROM public.documentos_cortos_archivos a JOIN public.evidencias e ON e.id=a.evidencia_id
       WHERE a.documento_corto_id=$1::uuid AND e.eliminada_en IS NULL ORDER BY a.creado_en DESC`, [documentId]);
-    return result.rows;
+    return result.rows.map((row) => ({
+      ...row,
+      tamano_bytes: row.tamano_bytes === null ? null : Number(row.tamano_bytes),
+    }));
   }
   async requestEvidenceUpload(documentId: string, raw: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown>> {
     const input = validateEvidenceUpload(raw);
@@ -189,14 +192,14 @@ export class FisicaRepository {
     }
     const expires = Math.floor(Date.now() / 1000) + env.evidenceSignedUrlSeconds;
     const payload = Buffer.from(JSON.stringify({ id, documentId, path, actorId: actor.id, category: input.categoria, name: input.nombre_archivo, contentType: input.tipo_contenido, expires })).toString("base64url");
-    const signature = createHmac("sha256", env.supabaseServiceRoleKey!).update(payload).digest("base64url");
+    const signature = createHmac("sha256", env.supabaseStorageKey!).update(payload).digest("base64url");
     return { evidencia_id: id, categoria: input.categoria, upload_url: signed.data.signedUrl, token: signed.data.token, upload_ticket: `${payload}.${signature}`, expires_in_seconds: env.evidenceSignedUrlSeconds };
   }
   async confirmEvidence(documentId: string, evidenceId: string, rawTicket: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown>> {
     if (typeof rawTicket !== "string") throw new HttpError(422, "upload_ticket es obligatorio.", "invalid_upload_ticket");
     const [payload, signature, extra] = rawTicket.split(".");
     if (!payload || !signature || extra) throw new HttpError(422, "upload_ticket no es válido.", "invalid_upload_ticket");
-    const expected = createHmac("sha256", env.supabaseServiceRoleKey ?? "").update(payload).digest();
+    const expected = createHmac("sha256", env.supabaseStorageKey ?? "").update(payload).digest();
     let received: Buffer; try { received = Buffer.from(signature, "base64url"); } catch { throw new HttpError(422, "upload_ticket no es válido.", "invalid_upload_ticket"); }
     if (received.length !== expected.length || !timingSafeEqual(received, expected)) throw new HttpError(422, "upload_ticket no es válido.", "invalid_upload_ticket");
     let pending: { id: string; documentId: string; path: string; actorId: string; category: string; name: string; contentType: string; expires: number };

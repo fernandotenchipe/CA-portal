@@ -1,7 +1,22 @@
-import type { DocumentoCorto, Trabajo } from "./api";
+import type { ChecklistItem, ChecklistVersion, DocumentoCorto, Trabajo } from "./api";
 
-export function buildHojaPrintData(documento: DocumentoCorto, trabajos: Trabajo[]) {
+const inventoryStates: Record<string, string> = {
+  presente: "Presente",
+  ausente: "Ausente",
+  no_aplica: "No aplica",
+};
+
+export function buildHojaPrintData(documento: DocumentoCorto, trabajos: Trabajo[], checklist?: ChecklistVersion | null) {
   const recepcion = documento.recepcion ?? null;
+  const orderByChecklistId = new Map((checklist?.elementos ?? []).map((item: ChecklistItem) => [item.id, item.orden]));
+  const inventory = (documento.inventario?.elementos ?? []).map((item, index) => ({
+    etiqueta: item.etiqueta_snapshot,
+    estado: item.estado_codigo ? inventoryStates[item.estado_codigo] ?? "Sin capturar" : "Sin capturar",
+    observaciones: item.observaciones,
+    order: item.checklist_elemento_id ? orderByChecklistId.get(item.checklist_elemento_id) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER,
+    index,
+    additional: !item.checklist_elemento_id,
+  })).sort((left, right) => left.order - right.order || Number(left.additional) - Number(right.additional) || left.etiqueta.localeCompare(right.etiqueta, "es") || left.index - right.index);
 
   return {
     folio: documento.folio_fisico,
@@ -28,6 +43,10 @@ export function buildHojaPrintData(documento: DocumentoCorto, trabajos: Trabajo[
     trabajos: trabajos.map((trabajo) => ({
       numero: trabajo.numero_orden,
       descripcion: trabajo.descripcion,
+      cantidad: trabajo.cantidad,
+      unidadMedida: trabajo.unidad_medida,
+      precioUnitario: trabajo.precio_unitario,
+      importe: trabajo.importe,
       observaciones: trabajo.observaciones,
       estado: trabajo.estado === "finalizado" ? "Finalizado" : "En construcción",
     })),
@@ -38,12 +57,12 @@ export function buildHojaPrintData(documento: DocumentoCorto, trabajos: Trabajo[
       observaciones: recepcion?.observaciones_recepcion ?? null,
       recibidoPor: recepcion?.recibido_por_nombre ?? null,
     },
-    inventario: (documento.inventario?.elementos ?? []).map((item) => ({
-      etiqueta: item.etiqueta_snapshot,
-      estado: item.estado_etiqueta_snapshot ?? "Sin capturar",
-      observaciones: item.observaciones,
+    inventario: inventory.map(({ etiqueta, estado, observaciones }) => ({
+      etiqueta,
+      estado,
+      observaciones,
     })),
-    inventarioVersion: documento.inventario?.checklist_version_id ?? null,
+    inventarioVersion: checklist?.nombre ?? null,
     entrega: {
       personaEntrega: recepcion?.persona_entrega_nombre ?? null,
       personaRecibe: recepcion?.persona_recibe_vehiculo_nombre ?? null,

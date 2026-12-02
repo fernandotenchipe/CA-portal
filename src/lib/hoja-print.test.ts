@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { DocumentoCorto, Trabajo } from "./api.ts";
+import type { ChecklistVersion, DocumentoCorto, Trabajo } from "./api.ts";
 import { buildHojaPrintData } from "./hoja-print.ts";
 
 const documento: DocumentoCorto = {
@@ -39,4 +39,38 @@ test("conserva los datos capturados y el estado no capturado del inventario", ()
   assert.equal(data.recepcion.nivelCombustible, 50);
   assert.equal(data.inventario[0].estado, "Sin capturar");
   assert.equal(data.trabajos[0].descripcion, "Reparación");
+  assert.equal(data.trabajos[0].cantidad, null);
+  assert.equal(data.inventarioVersion, null);
+});
+
+test("imprime los accesorios en orden publicado, con estados legibles y sin identificadores técnicos", () => {
+  const items = [
+    { id: "e-2", codigo: "TAPETES", etiqueta: "Tapetes", orden: 2 },
+    { id: "e-1", codigo: "VESTIDURAS", etiqueta: "Vestiduras", orden: 1 },
+    { id: "e-3", codigo: "HERRAMIENTA", etiqueta: "Herramienta", orden: 3 },
+  ];
+  const checklist: ChecklistVersion = { id: "version-uuid", codigo: "CA_GENERAL", version: 1, nombre: "Inventario general de accesorios", publicada_en: "2026-12-01T00:00:00Z", elementos: items };
+  const withInventory: DocumentoCorto = {
+    ...documento,
+    inventario: { id: "inventory-uuid", documento_corto_id: documento.id, checklist_version_id: checklist.id, creado_en: "2026-11-30T10:00:00Z", elementos: [
+      { id: "i-2", checklist_elemento_id: "e-2", codigo_snapshot: "TAPETES", etiqueta_snapshot: "Tapetes", estado_codigo: "ausente", estado_etiqueta_snapshot: "Ausente", observaciones: null },
+      { id: "i-3", checklist_elemento_id: "e-3", codigo_snapshot: "HERRAMIENTA", etiqueta_snapshot: "Herramienta", estado_codigo: "no_aplica", estado_etiqueta_snapshot: "No aplica", observaciones: "No corresponde" },
+      { id: "i-1", checklist_elemento_id: "e-1", codigo_snapshot: "VESTIDURAS", etiqueta_snapshot: "Vestiduras", estado_codigo: "presente", estado_etiqueta_snapshot: "Presente", observaciones: null },
+      { id: "i-extra", checklist_elemento_id: null, codigo_snapshot: "OTRO", etiqueta_snapshot: "Cinta reflejante", estado_codigo: null, estado_etiqueta_snapshot: null, observaciones: "Adicional" },
+    ] },
+  };
+  const data = buildHojaPrintData(withInventory, [], checklist);
+  assert.deepEqual(data.inventario.map(({ etiqueta }) => etiqueta), ["Vestiduras", "Tapetes", "Herramienta", "Cinta reflejante"]);
+  assert.deepEqual(data.inventario.map(({ estado }) => estado), ["Presente", "Ausente", "No aplica", "Sin capturar"]);
+  assert.equal(data.inventario[2].observaciones, "No corresponde");
+  assert.equal(data.inventarioVersion, "Inventario general de accesorios");
+  assert.equal(JSON.stringify(data).includes("version-uuid"), false);
+  assert.equal(JSON.stringify(data).includes("VESTIDURAS"), false);
+  assert.equal("evidencias" in data, false);
+});
+
+test("conserva los importes y observaciones de cada trabajo para impresión", () => {
+  const work: Trabajo = { id: "work-1", documento_corto_id: documento.id, numero_orden: 2, descripcion: "Trabajo largo", estado: "finalizado", finalizado_en: "2026-11-30T12:00:00Z", cantidad: "2.500", unidad_medida: "piezas", precio_unitario: "120.00", importe: "300.00", observaciones: "Detalle del trabajo", creado_en: "2026-11-30T10:00:00Z", actualizado_en: "2026-11-30T12:00:00Z" };
+  const data = buildHojaPrintData(documento, [work]);
+  assert.deepEqual(data.trabajos[0], { numero: 2, descripcion: "Trabajo largo", cantidad: "2.500", unidadMedida: "piezas", precioUnitario: "120.00", importe: "300.00", observaciones: "Detalle del trabajo", estado: "Finalizado" });
 });

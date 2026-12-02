@@ -5,10 +5,11 @@ import { useRouter } from "next/navigation";
 import { usePortalAuth } from "@/components/portal-auth";
 import { Icon } from "@/components/icon";
 import { InventoryCaptureList } from "@/components/inventory-capture-list";
-import { addInventarioItem, ApiError, createInventarioHoja, getInventarioChecklists, type AceptacionHoja, type ChecklistVersion, type DocumentoCorto, type EstadoInventario, type EvidenciaHoja, type InventarioHoja, type RecepcionHoja, updateInventarioItem, updateRecepcionHoja } from "@/lib/api";
+import { addInventarioItem, ApiError, createInventarioHoja, getInventarioChecklists, type AceptacionHoja, type ChecklistVersion, type DocumentoCorto, type EstadoInventario, type InventarioHoja, type RecepcionHoja, updateInventarioItem, updateRecepcionHoja } from "@/lib/api";
 import { emptyRecepcionDraft, mapHojaError, toReceptionUpdatePayload, validateRecepcionDraft, type RecepcionDraft } from "@/lib/hojas-form";
 import { countCapturedInventoryItems, draftFromInventoryItem, draftsFromInventory, getDirtyInventoryChanges, orderInventoryItems, patchInventoryDraft, saveInventoryChanges } from "@/lib/inventario-form";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
+import { EvidencePanel } from "./evidence-panel";
 
 const stateOptions: Array<{ value: EstadoInventario | null; label: string; accessibleLabel: string }> = [
   { value: null, label: "Sin capturar", accessibleLabel: "Sin capturar" },
@@ -64,7 +65,7 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
   const [inventoryProgress, setInventoryProgress] = useState<{ completed: number; total: number } | null>(null);
   const [selectedVersion, setSelectedVersion] = useState("");
   const [acceptances] = useState<AceptacionHoja[]>(documento.aceptaciones ?? []);
-  const [evidence] = useState<EvidenciaHoja[]>(documento.evidencias ?? []);
+  const evidence = documento.evidencias ?? [];
   const [savingReception, setSavingReception] = useState(false);
   const [savingInventory, setSavingInventory] = useState(false);
   const [addingItem, setAddingItem] = useState(false);
@@ -291,7 +292,7 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
 
     <section className="hoja-acceptance-evidence-grid">
       <article aria-labelledby="acceptance-title" className="panel hoja-physical-panel"><div className="panel-header"><div><p className="page-eyebrow">Historial</p><h2 id="acceptance-title">Aceptaciones</h2></div><span className="status-pill">{acceptances.length}</span></div>{acceptances.length ? <ul className="hoja-history-list">{acceptances.map((row: AceptacionHoja) => <li key={row.id}><strong>{row.version_texto}</strong><span>{row.aceptante_nombre || "Aceptante sin nombre"} · {new Date(row.aceptado_en).toLocaleString("es-MX")}</span><p>{row.texto_aceptado}</p>{row.firma_archivo_id && <small>Firma vinculada · {row.firma_archivo_id}</small>}</li>)}</ul> : <div className="hoja-empty-notice"><Icon name="check" size={18} /><div><strong>Sin aceptaciones registradas</strong><p>No se agrega texto legal ni se requiere aceptación para finalizar.</p></div></div>}</article>
-      <article aria-labelledby="evidence-title" className="panel hoja-physical-panel"><div className="panel-header"><div><p className="page-eyebrow">Archivos privados</p><h2 id="evidence-title">Fotografías y documentos</h2></div><span className="status-pill">{evidence.length}</span></div>{evidence.length ? <ul className="hoja-history-list">{evidence.map((file) => <li key={file.evidencia_id}><strong>{file.nombre_archivo}</strong><span>{file.categoria} · {file.tipo_contenido}</span></li>)}</ul> : <div className="hoja-empty-notice"><Icon name="info" size={18} /><div><strong>Disponible próximamente</strong><p>Las cargas y firmas reales permanecerán desactivadas hasta validar Storage privado.</p></div></div>}<small className="hoja-private-note">Los archivos no tienen una URL pública en esta pantalla.</small></article>
+      <EvidencePanel canEdit={canEdit} closed={closed} documentoId={documento.id} initialEvidence={evidence} key={documento.id} onChanged={onChanged} />
     </section>
 
     {(operationError || success) && <div className={operationError ? "form-error-banner" : "callout success-callout"} role={operationError ? "alert" : "status"}><Icon name={operationError ? "info" : "check"} size={16} /><p>{operationError || success}</p></div>}

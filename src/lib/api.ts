@@ -114,9 +114,30 @@ export interface EvidenciaHoja {
   descripcion: string | null;
   nombre_archivo: string;
   tipo_contenido: string;
-  tamano_bytes: number;
+  tamano_bytes: number | null;
   sha256: string;
   subida_en: string;
+}
+
+export type CategoriaEvidencia = "fotografia" | "firma" | "documento";
+
+export interface SolicitudCargaEvidencia {
+  evidencia_id: string;
+  categoria: CategoriaEvidencia;
+  upload_url: string;
+  token: string;
+  upload_ticket: string;
+  expires_in_seconds: number;
+}
+
+export interface ConfirmacionEvidencia {
+  archivo_id: string;
+  evidencia_id: string;
+  categoria: CategoriaEvidencia;
+  nombre_archivo: string;
+  tipo_contenido: string;
+  tamano_bytes: number;
+  sha256: string;
 }
 
 export interface DocumentoCorto {
@@ -567,6 +588,32 @@ export async function getDocumentoCorto({ accessToken, documentoId, signal }: { 
   });
   if (!result.data?.id) throw new ApiError("El backend devolvió una hoja que no se pudo leer.", 502);
   return result.data;
+}
+
+export async function getEvidenciasHoja({ accessToken, documentoId, signal }: { accessToken: string; documentoId: string; signal?: AbortSignal }): Promise<EvidenciaHoja[]> {
+  const result = await authenticatedGet<{ data?: EvidenciaHoja[] }>(`/documentos-cortos/${encodeURIComponent(documentoId)}/evidencias`, accessToken, {
+    signal, forbiddenMessage: "Tu cuenta no tiene permiso para consultar archivos de esta hoja.", notFoundMessage: "La hoja ya no existe o dejó de estar disponible.",
+  });
+  if (!Array.isArray(result.data)) throw new ApiError("El backend devolvió una lista de archivos que no se pudo leer.", 502);
+  return result.data;
+}
+
+export async function requestEvidenceUpload({ accessToken, documentoId, payload }: { accessToken: string; documentoId: string; payload: { categoria: "fotografia" | "documento"; nombre_archivo: string; tipo_contenido: string } }): Promise<SolicitudCargaEvidencia> {
+  const result = await writePortal<{ data?: SolicitudCargaEvidencia }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/evidencias/cargas`, method: "POST", accessToken, payload, permission: "adjuntar archivos" });
+  if (!result.data?.evidencia_id || !result.data.upload_url || !result.data.token || !result.data.upload_ticket) throw new ApiError("El backend no autorizó correctamente la carga del archivo.", 502);
+  return result.data;
+}
+
+export async function confirmEvidenceUpload({ accessToken, documentoId, evidenciaId, uploadTicket }: { accessToken: string; documentoId: string; evidenciaId: string; uploadTicket: string }): Promise<ConfirmacionEvidencia> {
+  const result = await writePortal<{ data?: ConfirmacionEvidencia }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/evidencias/${encodeURIComponent(evidenciaId)}/confirmar`, method: "POST", accessToken, payload: { upload_ticket: uploadTicket }, permission: "confirmar archivos" });
+  if (!result.data?.archivo_id || result.data.evidencia_id !== evidenciaId) throw new ApiError("El backend no confirmó el registro del archivo.", 502);
+  return result.data;
+}
+
+export async function requestEvidenceDownload({ accessToken, documentoId, evidenciaId }: { accessToken: string; documentoId: string; evidenciaId: string }): Promise<string> {
+  const result = await writePortal<{ data?: { download_url?: string } }>({ path: `/documentos-cortos/${encodeURIComponent(documentoId)}/evidencias/${encodeURIComponent(evidenciaId)}/descarga`, method: "POST", accessToken, permission: "descargar archivos" });
+  if (!result.data?.download_url) throw new ApiError("El backend no generó una descarga temporal.", 502);
+  return result.data.download_url;
 }
 
 async function writePortal<T>({ path, method, accessToken, payload, permission, signal }: {

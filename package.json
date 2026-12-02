@@ -13,7 +13,9 @@
     "test:unidades": "node --experimental-strip-types src/lib/unidades-form.test.ts",
     "test:hojas-form": "node --experimental-strip-types src/lib/hojas-form.test.ts",
     "test:hoja-print": "node --experimental-strip-types src/lib/hoja-print.test.ts",
-    "test:inventario-form": "node --experimental-strip-types src/lib/inventario-form.test.ts"
+    "test:inventario-form": "node --experimental-strip-types src/lib/inventario-form.test.ts",
+    "test:storage-smoke": "node --experimental-strip-types src/lib/storage-smoke.test.ts",
+    "test:evidencias": "node --experimental-strip-types src/lib/evidencias.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
