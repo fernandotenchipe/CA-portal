@@ -80,6 +80,8 @@ describe("Hojas cortas y trabajos: reglas de formulario", () => {
   it("bloquea doble envío y mapea permisos, conflictos y conexión", () => {
     const guard = createSubmissionGuard(); assert.equal(guard.acquire(), true); assert.equal(guard.acquire(), false); guard.release(); assert.equal(guard.acquire(), true);
     assert.match(mapHojaError(new ApiError("reserved", 409, "physical_folio_reserved"), "create").folioError ?? "", /reservado/);
+    assert.match(mapHojaError(new ApiError("", 409, "fabrication_pending"), "finalize").message, /Fabricación siga pendiente/);
+    assert.match(mapHojaError(new ApiError("", 409, "unit_linked_to_fabrication"), "edit").message, /cambiar la unidad/);
     assert.equal(mapHojaError(new ApiError("forbidden", 403), "work").status, 403);
     assert.equal(mapHojaError(new ApiError("offline", 503), "edit").status, 503);
   });

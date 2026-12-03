@@ -155,6 +155,8 @@ export interface DocumentoCorto {
   creado_en: string;
   actualizado_en: string;
   cancelado_en: string | null;
+  tipos_servicio?: Array<"fabricacion_nueva" | "reparacion" | "modificacion">;
+  orden_fabricacion?: { id: string; folio_digital: string; estado: "en_construccion" | "finalizado"; cancelada: boolean; revision_borrador: number; ultima_version: number | null } | null;
   recepcion?: RecepcionHoja | null;
   inventario?: InventarioHoja | null;
   aceptaciones?: AceptacionHoja[];

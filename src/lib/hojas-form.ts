@@ -158,6 +158,9 @@ export function mapHojaError(error: unknown, operation: "create" | "edit" | "fin
   const status = typeof err?.status === "number" ? err.status : 0;
   const code = typeof err?.code === "string" ? err.code : "";
   if (status === 409 && (code === "physical_folio_reserved" || code === "duplicate_record")) return { status, message: "Ese folio ya fue utilizado; los folios anteriores permanecen reservados.", folioError: "Este folio ya está registrado o reservado." };
+  if (status === 409 && code === "fabrication_pending") return { status, message: "No se puede finalizar la Hoja mientras la Orden de Fabricación siga pendiente." };
+  if (status === 409 && code === "unit_linked_to_fabrication") return { status, message: "No se puede cambiar la unidad porque ya existe una Orden de Fabricación vinculada." };
+  if (status === 409 && code === "fabrication_classification_in_use") return { status, message: "No se puede quitar Fabricación nueva mientras la Orden siga vinculada." };
   if (status === 400 || status === 422) return { status, message: err?.message ?? "Revisa los datos e inténtalo de nuevo." };
   if (status === 401) return { status, message: "La sesión venció. Inicia sesión nuevamente." };
   if (status === 403) return { status, message: operation === "work" ? "Tu cuenta no tiene permiso para esta operación de trabajos." : "Tu cuenta no tiene permiso para esta operación de hojas." };

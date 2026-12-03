@@ -147,3 +147,25 @@ export interface TrabajoModuleContract {
   update(id: string, input: unknown, actor: AuthenticatedUser): Promise<TrabajoRecord | null>;
   finalize(id: string, actor: AuthenticatedUser): Promise<TrabajoRecord | null>;
 }
+
+export interface FabricacionModuleContract {
+  list(filters: import("../modules/fabricacion/validation.js").FabricationListFilters): Promise<{ data: Record<string, unknown>[]; limit: number; offset: number; total: number }>;
+  getById(id: string): Promise<Record<string, unknown> | null>;
+  getByDocumentId(documentId: string): Promise<Record<string, unknown> | null>;
+  getEligibleSheets(filters: { q: string | null; limit: number; offset: number }): Promise<{ data: Record<string, unknown>[]; limit: number; offset: number; total: number }>;
+  getDocumentSummaries(documentIds: string[]): Promise<Record<string, { tipos_servicio: string[]; orden_fabricacion: Record<string, unknown> | null }>>;
+  getServiceTypes(documentId: string): Promise<string[]>;
+  replaceServiceTypes(documentId: string, types: import("../modules/fabricacion/validation.js").ServiceType[], actor: AuthenticatedUser): Promise<string[]>;
+  createFromDocument(documentId: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  saveDraft(orderId: string, revision: number, specifications: Record<string, unknown>, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  confirm(orderId: string, revision: number, fileIds: string[], actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  listVersions(orderId: string): Promise<Record<string, unknown>[]>;
+  finalize(orderId: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  cancel(orderId: string, reason: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  listEvidence(orderId: string): Promise<Record<string, unknown>[]>;
+  requestEvidenceUpload(orderId: string, input: unknown, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  confirmEvidence(orderId: string, evidenceId: string, ticket: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  createEvidenceDownload(orderId: string, evidenceId: string): Promise<Record<string, unknown>>;
+  deleteEvidence(orderId: string, evidenceId: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  requestPrint(orderId: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+}

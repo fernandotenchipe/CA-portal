@@ -8,9 +8,11 @@ import { UnidadesModule } from "./modules/unidades/index.js";
 import { DocumentosModule } from "./modules/documentos/index.js";
 import { TrabajosModule } from "./modules/documentos/trabajos.js";
 import { DatosFisicosModule } from "./modules/documentos/fisica.js";
+import { FabricacionModule } from "./modules/fabricacion/index.js";
 import type { AuthServiceContract, AuthenticatedUser } from "./types/auth.js";
-import type { ClienteModuleContract, DocumentoModuleContract, FisicaModuleContract, TrabajoModuleContract, UnidadModuleContract } from "./types/business.js";
+import type { ClienteModuleContract, DocumentoModuleContract, FabricacionModuleContract, FisicaModuleContract, TrabajoModuleContract, UnidadModuleContract } from "./types/business.js";
 import { normalizeNumeroSerie, parseDocumentoListQuery, parseListQuery, validateUuid } from "./validations/index.js";
+import { parseFabricationListQuery, validateCancellation, validateConfirm, validateCreateOrder, validateDraft, validateServiceTypes } from "./modules/fabricacion/validation.js";
 
 const maxBodyBytes = 32 * 1024;
 
@@ -20,6 +22,7 @@ interface AppDependencies {
   documentos?: DocumentoModuleContract;
   fisica?: FisicaModuleContract;
   trabajos?: TrabajoModuleContract;
+  fabricacion?: FabricacionModuleContract;
 }
 
 type BusinessRoute =
@@ -27,7 +30,9 @@ type BusinessRoute =
   | { resource: "unidades"; action: "list" | "get" | "create" | "update"; id?: string; clientId?: string; permission: string }
   | { resource: "documentos_cortos"; action: "list" | "get" | "create" | "update" | "finalize"; id?: string; permission: string }
   | { resource: "fisica"; action: "reception_get" | "reception_update" | "inventory_get" | "inventory_create" | "inventory_element_update" | "inventory_element_create" | "checklists" | "inventory_states" | "acceptances_get" | "acceptance_create" | "evidence_list" | "evidence_upload" | "evidence_confirm" | "evidence_download" | "evidence_delete"; id?: string; childId?: string; permission: string }
-  | { resource: "trabajos"; action: "list" | "create" | "update" | "finalize"; id?: string; documentId?: string; permission: string };
+  | { resource: "trabajos"; action: "list" | "create" | "update" | "finalize"; id?: string; documentId?: string; permission: string }
+  | { resource: "fabricacion"; action: "list" | "eligible" | "create" | "get" | "draft" | "confirm" | "versions" | "finalize" | "cancel" | "evidence_list" | "evidence_upload" | "evidence_confirm" | "evidence_download" | "evidence_delete" | "print"; id?: string; childId?: string; permission: string }
+  | { resource: "documento_servicios"; action: "get" | "replace"; id: string; permission: string };
 
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, {
@@ -50,6 +55,37 @@ function resolveBusinessRoute(segments: string[], method: string): BusinessRoute
   if (segments[0] !== "api") return null;
   const verb = method.toUpperCase();
   const [resource, id, nested] = segments.slice(1);
+
+  if (resource === "ordenes-fabricacion") {
+    const permissions = businessPermissions.fabricacion;
+    if (segments.length === 2 && verb === "GET") return { resource: "fabricacion", action: "list", permission: permissions.consultar };
+    if (segments.length === 2 && verb === "POST") return { resource: "fabricacion", action: "create", permission: permissions.crear };
+    if (segments.length === 3 && id === "hojas-elegibles" && verb === "GET") return { resource: "fabricacion", action: "eligible", permission: permissions.consultar };
+    if (id && segments.length === 3 && verb === "GET") return { resource: "fabricacion", action: "get", id, permission: permissions.consultar };
+    if (id && segments.length === 4) {
+      if (nested === "borrador" && verb === "PATCH") return { resource: "fabricacion", action: "draft", id, permission: permissions.editar };
+      if (nested === "confirmar" && verb === "POST") return { resource: "fabricacion", action: "confirm", id, permission: permissions.confirmar };
+      if (nested === "versiones" && verb === "GET") return { resource: "fabricacion", action: "versions", id, permission: permissions.consultar };
+      if (nested === "finalizar" && verb === "POST") return { resource: "fabricacion", action: "finalize", id, permission: permissions.finalizar };
+      if (nested === "cancelar" && verb === "POST") return { resource: "fabricacion", action: "cancel", id, permission: permissions.cancelar };
+      if (nested === "evidencias" && verb === "GET") return { resource: "fabricacion", action: "evidence_list", id, permission: permissions.consultar };
+      if (nested === "impresiones" && verb === "POST") return { resource: "fabricacion", action: "print", id, permission: permissions.imprimir };
+    }
+    if (id && segments.length === 5 && segments[3] === "evidencias" && segments[4] === "cargas" && verb === "POST") {
+      return { resource: "fabricacion", action: "evidence_upload", id, permission: permissions.editar };
+    }
+    if (id && segments.length === 6 && segments[3] === "evidencias" && segments[4]) {
+      if (segments[5] === "confirmar" && verb === "POST") return { resource: "fabricacion", action: "evidence_confirm", id, childId: segments[4], permission: permissions.editar };
+      if (segments[5] === "descarga" && verb === "POST") return { resource: "fabricacion", action: "evidence_download", id, childId: segments[4], permission: permissions.descargar };
+      if (segments[5] === "eliminar" && verb === "POST") return { resource: "fabricacion", action: "evidence_delete", id, childId: segments[4], permission: permissions.editar };
+    }
+    if (segments.length >= 2) throw new HttpError(405, "Método o ruta de fabricación no permitidos.", "method_not_allowed");
+  }
+
+  if (resource === "documentos-cortos" && id && segments.length === 4 && nested === "servicios") {
+    if (verb === "GET") return { resource: "documento_servicios", action: "get", id, permission: businessPermissions.documentosCortos.consultar };
+    if (verb === "PUT") return { resource: "documento_servicios", action: "replace", id, permission: businessPermissions.documentosCortos.editar };
+  }
 
   if (resource === "inventarios" && segments.length === 3 && verb === "GET") {
     if (id === "checklists" && nested === undefined) return { resource: "fisica", action: "checklists", permission: businessPermissions.documentosCortos.consultar };
@@ -173,9 +209,98 @@ async function dispatchBusinessRoute(
   documentos: DocumentoModuleContract,
   fisica: FisicaModuleContract,
   trabajos: TrabajoModuleContract,
+  fabricacion: FabricacionModuleContract,
 ): Promise<void> {
   if (!hasPermission(user, route.permission)) {
     sendJson(response, 403, { error: "No tienes permiso para realizar esta operación.", code: "permission_denied" });
+    return;
+  }
+
+  if (route.resource === "documento_servicios") {
+    const documentId = validateUuid(route.id, "documento_corto_id");
+    if (!await documentos.getById(documentId)) throw new HttpError(404, "No existe la Hoja de Trabajo indicada.", "document_not_found");
+    if (route.action === "get") {
+      sendJson(response, 200, { data: await fabricacion.getServiceTypes(documentId) });
+      return;
+    }
+    sendJson(response, 200, { data: await fabricacion.replaceServiceTypes(documentId, validateServiceTypes(await readJsonBody(request)), user) });
+    return;
+  }
+
+  if (route.resource === "fabricacion") {
+    if (route.action === "list") {
+      sendJson(response, 200, await fabricacion.list(parseFabricationListQuery(url.searchParams)));
+      return;
+    }
+    if (route.action === "eligible") {
+      const filters = parseFabricationListQuery(url.searchParams);
+      sendJson(response, 200, await fabricacion.getEligibleSheets({ q: filters.q, limit: filters.limit, offset: filters.offset }));
+      return;
+    }
+    if (route.action === "create") {
+      const input = validateCreateOrder(await readJsonBody(request));
+      sendJson(response, 201, { data: await fabricacion.createFromDocument(input.documento_corto_id, user) });
+      return;
+    }
+    const orderId = validateUuid(route.id ?? "", "orden_fabricacion_id");
+    if (route.action === "get") {
+      const result = await fabricacion.getById(orderId);
+      if (!result) throw new HttpError(404, "No existe la Orden de Fabricación indicada.", "fabrication_order_not_found");
+      sendJson(response, 200, { data: result });
+      return;
+    }
+    if (route.action === "draft") {
+      const draft = validateDraft(await readJsonBody(request));
+      sendJson(response, 200, { data: await fabricacion.saveDraft(orderId, draft.revision_borrador, draft.especificaciones, user) });
+      return;
+    }
+    if (route.action === "confirm") {
+      const input = validateConfirm(await readJsonBody(request));
+      sendJson(response, 200, { data: await fabricacion.confirm(orderId, input.revision_borrador, input.archivos, user) });
+      return;
+    }
+    if (route.action === "versions") {
+      sendJson(response, 200, { data: await fabricacion.listVersions(orderId) });
+      return;
+    }
+    if (route.action === "finalize") {
+      if (await readOptionalJsonBody(request) !== undefined) throw new HttpError(400, "La finalización de fabricación no admite cuerpo.", "unexpected_body");
+      sendJson(response, 200, { data: await fabricacion.finalize(orderId, user) });
+      return;
+    }
+    if (route.action === "cancel") {
+      sendJson(response, 200, { data: await fabricacion.cancel(orderId, validateCancellation(await readJsonBody(request)).motivo, user) });
+      return;
+    }
+    if (route.action === "evidence_list") {
+      const order = await fabricacion.getById(orderId);
+      if (!order) throw new HttpError(404, "No existe la Orden indicada.", "fabrication_order_not_found");
+      sendJson(response, 200, { data: await fabricacion.listEvidence(orderId) });
+      return;
+    }
+    if (route.action === "evidence_upload") {
+      sendJson(response, 201, { data: await fabricacion.requestEvidenceUpload(orderId, await readJsonBody(request), user) });
+      return;
+    }
+    if (route.action === "print") {
+      if (await readOptionalJsonBody(request) !== undefined) throw new HttpError(400, "La solicitud de impresión no admite cuerpo.", "unexpected_body");
+      sendJson(response, 201, { data: await fabricacion.requestPrint(orderId, user) });
+      return;
+    }
+    const evidenceId = validateUuid(route.childId ?? "", "archivo_id");
+    if (route.action === "evidence_confirm") {
+      const body = await readJsonBody(request);
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => key !== "upload_ticket")) {
+        throw new HttpError(400, "El cuerpo solo admite upload_ticket.", "invalid_body");
+      }
+      sendJson(response, 200, { data: await fabricacion.confirmEvidence(orderId, evidenceId, (body as { upload_ticket?: string }).upload_ticket ?? "", user) });
+      return;
+    }
+    if (route.action === "evidence_download") {
+      sendJson(response, 200, { data: await fabricacion.createEvidenceDownload(orderId, evidenceId) });
+      return;
+    }
+    sendJson(response, 200, { data: await fabricacion.deleteEvidence(orderId, evidenceId, user) });
     return;
   }
 
@@ -219,7 +344,9 @@ async function dispatchBusinessRoute(
 
   if (route.resource === "documentos_cortos") {
     if (route.action === "list") {
-      sendJson(response, 200, await documentos.list(parseDocumentoListQuery(url.searchParams)));
+      const page = await documentos.list(parseDocumentoListQuery(url.searchParams));
+      const summaries = await fabricacion.getDocumentSummaries(page.data.map((row) => row.id));
+      sendJson(response, 200, { ...page, data: page.data.map((row) => ({ ...row, ...(summaries[row.id] ?? { tipos_servicio: [], orden_fabricacion: null }) })) });
       return;
     }
     if (route.action === "create") {
@@ -233,7 +360,8 @@ async function dispatchBusinessRoute(
       const [inventario, aceptaciones, evidencias] = await Promise.all([
         fisica.getInventory(id), fisica.listAcceptances(id), fisica.listEvidence(id),
       ]);
-      sendJson(response, 200, { data: { ...result, inventario, aceptaciones, evidencias } });
+      const summaries = await fabricacion.getDocumentSummaries([id]);
+      sendJson(response, 200, { data: { ...result, ...(summaries[id] ?? { tipos_servicio: [], orden_fabricacion: null }), inventario, aceptaciones, evidencias } });
       return;
     }
     let result;
@@ -336,6 +464,7 @@ export function createApp(
   const documentos = dependencies.documentos ?? new DocumentosModule();
   const fisica = dependencies.fisica ?? new DatosFisicosModule();
   const trabajos = dependencies.trabajos ?? new TrabajosModule();
+  const fabricacion = dependencies.fabricacion ?? new FabricacionModule();
 
   return createServer(async (request, response) => {
     let url: URL;
@@ -391,7 +520,7 @@ export function createApp(
         sendJson(response, 404, { error: "Recurso no encontrado.", code: "not_found" });
         return;
       }
-      await dispatchBusinessRoute(route, url, request, response, authentication.user, clientes, unidades, documentos, fisica, trabajos);
+      await dispatchBusinessRoute(route, url, request, response, authentication.user, clientes, unidades, documentos, fisica, trabajos, fabricacion);
     } catch (error) {
       jsonError(response, error);
     }

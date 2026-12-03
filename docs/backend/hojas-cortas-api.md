@@ -100,8 +100,10 @@ Las mutaciones utilizan `withActorTransaction`. Los triggers ya existentes hacen
 
 **Límite operativo de Storage:** la carga directa con URL firmada se valida por tipo/tamaño cuando se confirma el objeto, porque el bucket privado aplicado no tiene un límite de tamaño por objeto. Un archivo sobredimensionado se intenta retirar; un fallo de Storage puede dejar un objeto temporal. La confirmación crea `evidencias` y el vínculo tipado con metadatos completos en una transacción auditada, ya que los metadatos existentes son inmutables tras INSERT. La URL temporal se firma sin crear fila pendiente; la solicitud de URL no queda como evento en `public.auditoria` porque el esquema no tiene tabla de cargas temporales. La reconciliación debe revisar objetos bajo prefijos de UUID de hoja que no tengan fila activa y cargas incompletas, y retirarlos según política operativa. No ejecutar cargas contra Storage real en pruebas automatizadas.
 
-## Estado de permisos y esquema
+## Integración de fabricación (Fase 8.5)
 
-El propietario confirmó que la matriz fue aplicada en Supabase: las seis claves (`documentos_cortos.consultar`, `documentos_cortos.crear`, `documentos_cortos.editar`, `trabajos.consultar`, `trabajos.crear`, `trabajos.editar`) tienen 18 asignaciones para ADMINISTRACION, VENTAS y LOGISTICA. Esta tarea no consultó ni modificó Supabase. Las operaciones de finalización usan el permiso `editar` conforme a las reglas de integridad documentadas.
+Las respuestas de listado y detalle incluyen `tipos_servicio` y `orden_fabricacion` (resumen o `null`). La clasificación se consulta o reemplaza mediante `GET/PUT /api/documentos-cortos/:id/servicios`; permite `fabricacion_nueva`, `reparacion` y `modificacion` combinados. No se retira `fabricacion_nueva` si existe una Orden vinculada. No se clasifican automáticamente Hojas anteriores.
 
-El contrato se basa en las seis migraciones y los dos parches versionados en el repositorio. El usuario confirmó que el esquema y permisos vivos corresponden a este contrato; no se ejecutaron consultas SQL en Supabase durante esta tarea.
+Los cambios de unidad y el cierre prematuro siguen protegidos por PostgreSQL; el backend traduce los rechazos conocidos a 409 (`unit_linked_to_fabrication`, `fabrication_pending`). Los contratos de Órdenes, borradores, versiones, evidencias privadas e impresión están en [ordenes-fabricacion-api.md](./ordenes-fabricacion-api.md).
+
+La matriz de ocho permisos de fabricación ya estaba aplicada antes de implementar estas rutas. Esta implementación no modificó Supabase. Las pruebas de backend ejecutadas fueron automatizadas y locales; no representan una prueba de integración contra Storage o PostgreSQL real.

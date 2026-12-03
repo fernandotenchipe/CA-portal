@@ -10,6 +10,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { HojaFisicaPanel } from "./hoja-fisica-panel";
 import { buildHojaPrintData } from "@/lib/hoja-print";
 import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyTrabajoDraft, hojaToDraft, mapHojaError, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, validateHojaDraft, validateTrabajoDraft, trabajoToDraft, type HojaDraft, type HojaField, type TrabajoDraft, type TrabajoField } from "@/lib/hojas-form";
+import { canUseFabrication, createFabricationOrder, fabricationErrorMessage, replaceSheetServiceTypes, SERVICE_OPTIONS, updateServiceTypes, type ServiceType } from "@/lib/fabricacion";
 
 async function token() {
   const supabase = getSupabaseBrowserClient(); if (!supabase) throw new ApiError("No está configurada la conexión de autenticación.", 0);
@@ -27,6 +28,11 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
   const role = state.status === "authenticated" ? state.profile.rol.codigo : "";
   const canRead = canUseHojas(permissions, role, "consultar"); const canEdit = canUseHojas(permissions, role, "editar");
   const canReadWorks = canUseTrabajos(permissions, role, "consultar"); const canCreateWork = canUseTrabajos(permissions, role, "crear"); const canEditWork = canUseTrabajos(permissions, role, "editar");
+  const canCreateFabrication = canUseFabrication(permissions, "crear");
+  const [serviceTypesDraft, setServiceTypesDraft] = useState<ServiceType[]>([]);
+  const [serviceSaving, setServiceSaving] = useState(false);
+  const [serviceError, setServiceError] = useState("");
+  const [fabricationCreating, setFabricationCreating] = useState(false);
   const [documento, setDocumento] = useState<DocumentoCorto | null>(null); const [trabajos, setTrabajos] = useState<Trabajo[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]); const [unidades, setUnidades] = useState<Unidad[]>([]);
   const [loading, setLoading] = useState(true); const [error, setError] = useState(""); const [workError, setWorkError] = useState(""); const [success, setSuccess] = useState("");
@@ -46,7 +52,7 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
         setLoading(true); setError(""); setWorkError("");
         try {
           const { accessToken } = await token();
-          const doc = await getDocumentoCorto({ accessToken, documentoId }); if (!active) return; setDocumento(doc);
+          const doc = await getDocumentoCorto({ accessToken, documentoId }); if (!active) return; setDocumento(doc); setServiceTypesDraft(doc.tipos_servicio ?? []);
           if (canReadWorks) {
             try { const rows = await getTrabajos({ accessToken, documentoId }); if (active) setTrabajos(rows); }
             catch (cause) {
@@ -119,6 +125,31 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
     } catch (cause) { const mapped = mapHojaError(cause, "work"); setWorkError(mapped.message); if (mapped.status === 401) { await signOut(); router.replace("/login"); } }
     finally { workGuard.current.release(); setWorkSaving(false); }
   }
+  async function saveServiceClassification() {
+    if (!documento || !canEdit || isClosed || serviceSaving) return;
+    setServiceSaving(true); setServiceError("");
+    try {
+      const { accessToken } = await token();
+      const saved = await replaceSheetServiceTypes({ accessToken, sheetId: documentoId, types: serviceTypesDraft });
+      setServiceTypesDraft(saved); setSuccess("La clasificación de servicios se guardó."); setRefresh((value) => value + 1);
+    } catch (cause) {
+      setServiceError(fabricationErrorMessage(cause, "No se pudo guardar la clasificación."));
+      if (cause instanceof ApiError && cause.status === 401) { await signOut(); router.replace("/login"); }
+    } finally { setServiceSaving(false); }
+  }
+  async function createOrderFromSheet() {
+    if (!documento || !canCreateFabrication || fabricationCreating || documento.orden_fabricacion) return;
+    setFabricationCreating(true); setServiceError("");
+    try {
+      const { accessToken } = await token();
+      const order = await createFabricationOrder({ accessToken, sheetId: documento.id });
+      router.push("/fabricacion/" + order.id);
+    } catch (cause) {
+      setServiceError(fabricationErrorMessage(cause, "No se pudo crear la Orden."));
+      setRefresh((value) => value + 1);
+      if (cause instanceof ApiError && cause.status === 401) { await signOut(); router.replace("/login"); }
+    } finally { setFabricationCreating(false); }
+  }
   async function confirmFinalize() {
     if (!confirmTarget || confirming || !finalizationGuard.current.acquire()) return; setConfirming(true); setWorkError("");
     const target = confirmTarget;
@@ -159,6 +190,25 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
     {success && <div className="callout success-callout" role="status"><Icon name="check" size={16} /><span>{success}</span><button aria-label="Cerrar confirmación" className="notice-dismiss" onClick={() => setSuccess("")} type="button"><Icon name="close" size={15} /></button></div>}
     {workError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><div><strong>No se pudo completar la operación</strong><p>{workError}</p><button className="text-link" onClick={() => setRefresh((v) => v + 1)} type="button">Actualizar</button></div></div>}
     <HojaFisicaPanel key={documento.id} canEdit={canEdit} documento={documento} onChanged={() => setRefresh((value) => value + 1)} onInventoryUnsavedChange={setInventoryUnsaved} onInventorySavingChange={setInventorySaving}>
+    <section aria-labelledby="fabrication-sheet-title" className="panel fabrication-sheet-panel">
+      <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Clasificación de servicios</p><h2 id="fabrication-sheet-title">Servicios de esta Hoja</h2><p>Puedes combinar fabricación nueva, reparación y modificación.</p></div></div>
+      <fieldset className="service-classification-options" disabled={!canEdit || isClosed || serviceSaving}>
+        <legend>Selecciona los servicios solicitados</legend>
+        {SERVICE_OPTIONS.map((option) => <label key={option.value}><input checked={serviceTypesDraft.includes(option.value)} disabled={Boolean(documento.orden_fabricacion) && option.value === "fabricacion_nueva"} onChange={(event) => { const checked = event.currentTarget.checked; setServiceTypesDraft((current) => updateServiceTypes(current, option.value, checked)); }} type="checkbox" />{option.label}</label>)}
+        {documento.orden_fabricacion && <small>Fabricación nueva permanece seleccionada mientras exista la Orden vinculada.</small>}
+      </fieldset>
+      {serviceError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{serviceError}</p></div>}
+      {!isClosed && canEdit && <div className="fabrication-sheet-actions">
+        <button className="button-secondary" disabled={serviceSaving || (serviceTypesDraft.length === (documento.tipos_servicio ?? []).length && serviceTypesDraft.every((item) => documento.tipos_servicio?.includes(item)))} onClick={() => void saveServiceClassification()} type="button">{serviceSaving ? "Guardando…" : "Guardar clasificación"}</button>
+        {!documento.orden_fabricacion && serviceTypesDraft.includes("fabricacion_nueva") && <button className="button-primary" disabled={!canCreateFabrication || fabricationCreating || !documento.tipos_servicio?.includes("fabricacion_nueva")} onClick={() => void createOrderFromSheet()} title={!canCreateFabrication ? "Tu perfil no tiene permiso para crear Órdenes" : documento.tipos_servicio?.includes("fabricacion_nueva") ? "Crear una Orden vinculada a esta Hoja" : "Guarda primero la clasificación de servicios"} type="button">{fabricationCreating ? "Creando orden…" : documento.tipos_servicio?.includes("fabricacion_nueva") ? "Crear Orden de Fabricación" : "Guarda la clasificación primero"}</button>}
+      </div>}
+      {!canEdit && !documento.orden_fabricacion && !isClosed && <p className="fabrication-permission-note">Tu perfil no tiene permiso para cambiar la clasificación.</p>}
+      {documento.orden_fabricacion ? <div className="fabrication-linked-order">
+        <div><span className="page-eyebrow">Orden vinculada</span><strong>{documento.orden_fabricacion.folio_digital}</strong><small>{documento.orden_fabricacion.cancelada ? "Cancelada" : documento.orden_fabricacion.estado === "finalizado" ? "Fabricación terminada" : "Fabricación pendiente"} · {documento.orden_fabricacion.ultima_version ? "V" + documento.orden_fabricacion.ultima_version : "Sin versión confirmada"}</small></div>
+        <Link className="button-secondary" href={"/fabricacion/" + documento.orden_fabricacion.id}>Ver Orden de Fabricación</Link>
+        {documento.orden_fabricacion.estado === "en_construccion" && !documento.orden_fabricacion.cancelada && <p role="status">La Hoja no podrá finalizarse mientras la fabricación siga pendiente.</p>}
+      </div> : !serviceTypesDraft.includes("fabricacion_nueva") && <p className="fabrication-validation-hint">Clasifica la Hoja como Fabricación nueva para habilitar la creación de una Orden.</p>}
+    </section>
     <section aria-labelledby="trabajos-title" className="panel hoja-work-panel"><div className="panel-header"><div><p className="page-eyebrow">C · Solicitud</p><h2 id="trabajos-title">Trabajo solicitado</h2><p>{canReadWorks ? `${trabajos.length} ${trabajos.length === 1 ? "trabajo individual" : "trabajos individuales"} registrados` : "Vista protegida por permisos de trabajos"}</p></div>{canCreateWork && workEditingAllowed && <button className="button-primary" onClick={() => startWorkEditor("new")} type="button"><Icon name="plus" size={15} />Agregar trabajo</button>}</div>
       <div className="hoja-request-summary"><span>Observaciones generales de la hoja</span><p>{documento.observaciones || "Sin observaciones generales."}</p></div>
       {!canReadWorks ? <div className="empty-state hoja-works-empty"><span className="empty-icon"><Icon name="shield" size={21} /></span><strong>Sin permiso para consultar trabajos</strong><p>Solicita “trabajos.consultar” para ver el contenido de la hoja.</p></div> : <div className="table-wrap"><table className="data-table hoja-work-table"><thead><tr><th>#</th><th>Descripción</th><th>Cantidad</th><th>Precio unitario</th><th>Importe</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>{!trabajos.length ? <tr><td className="list-state-cell" colSpan={7}><div className="empty-state"><span className="empty-icon"><Icon name="briefcase" size={21} /></span><strong>Aún no hay trabajos</strong><p>{workEditingAllowed ? "Agrega los conceptos solicitados para esta hoja." : "No hay trabajos asociados a esta hoja."}</p></div></td></tr> : trabajos.map((work) => <tr key={work.id}><td>{work.numero_orden}</td><td><span className="client-name">{work.descripcion}</span>{work.observaciones && <span className="client-secondary">{work.observaciones}</span>}</td><td>{work.cantidad ? `${work.cantidad}${work.unidad_medida ? ` ${work.unidad_medida}` : ""}` : "—"}</td><td>{money(work.precio_unitario)}</td><td>{money(work.importe)}</td><td><span className={`status-pill hoja-state ${work.estado === "finalizado" ? "is-done" : "is-progress"}`}><i className="status-dot" />{work.estado === "finalizado" ? "Finalizado" : "En construcción"}</span></td><td><div className="table-actions">{canEditWork && canEditTrabajo(documento, work) && <button className="button-secondary row-edit-button" onClick={() => startWorkEditor(work)} type="button">Editar</button>}{canEditWork && canFinalizeTrabajo(documento, work) && <button className="button-secondary row-edit-button" onClick={() => setConfirmTarget(work)} type="button">Finalizar</button>}</div></td></tr>)}</tbody></table></div>}

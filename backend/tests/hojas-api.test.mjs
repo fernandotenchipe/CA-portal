@@ -35,7 +35,13 @@ function modules() {
     async listEvidence() { return []; },
     parseFinalizeInput() { return undefined; },
   };
-  return { calls, documentos: new DocumentosModule(docsRepo), trabajos: new TrabajosModule(jobsRepo), fisica };
+  return {
+    calls,
+    documentos: new DocumentosModule(docsRepo),
+    trabajos: new TrabajosModule(jobsRepo),
+    fisica,
+    fabricacion: { async getDocumentSummaries(ids) { return Object.fromEntries(ids.map((id) => [id, { tipos_servicio: [], orden_fabricacion: null }])); } },
+  };
 }
 
 function authService() {
