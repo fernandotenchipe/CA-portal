@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { ApiError, addInventarioItem, createDocumentoCorto, createInventarioHoja, createTrabajo, finalizeDocumentoCorto, finalizeTrabajo, getAllClientes, getDocumentoCorto, getDocumentosCortos, getInventarioChecklists, getTrabajos, updateInventarioItem, updateRecepcionHoja, updateDocumentoCorto, updateTrabajo, type DocumentoCorto, type Trabajo, type Unidad } from "./api.ts";
-import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyHojaDraft, emptyRecepcionDraft, emptyTrabajoDraft, mapHojaError, normalizeFolio, toCreateHojaPayload, toRecepcionPayload, toReceptionUpdatePayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, validateHojaDraft, validateRecepcionDraft, validateTrabajoDraft } from "./hojas-form.ts";
+import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyHojaDraft, emptyRecepcionDraft, emptyTrabajoDraft, mapHojaError, normalizeFolio, toCreateHojaPayload, toHandoffPayload, toRecepcionPayload, toReceptionUpdatePayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, updateHandoffDraft, updateReceptionDraft, validateHojaDraft, validateRecepcionDraft, validateTrabajoDraft } from "./hojas-form.ts";
 
 const doc: DocumentoCorto = { id: "d-1", folio_fisico: "AB-001", folio_fisico_normalizado: "AB-001", unidad_id: "u-1", cliente_id: "c-1", cliente_nombre: "Cliente", numero_serie: "SERIE1", estado_trabajo: "en_construccion", finalizado_en: null, observaciones: null, fecha_documento: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25", cancelado_en: null };
 const work: Trabajo = { id: "t-1", documento_corto_id: doc.id, numero_orden: 1, descripcion: "Reparación", estado: "en_construccion", finalizado_en: null, cantidad: "2", unidad_medida: "pieza", precio_unitario: "100.00", importe: "200.00", observaciones: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25" };
@@ -75,6 +76,37 @@ describe("Hojas cortas y trabajos: reglas de formulario", () => {
     assert.deepEqual(toReceptionUpdatePayload(unchanged, original), {});
     assert.deepEqual(toReceptionUpdatePayload({ ...unchanged, observaciones: "" }, original), { observaciones: null });
     assert.equal(original.marca_snapshot, "Marca antigua");
+  });
+
+  it("captura valores de entrega y recepción antes de ejecutar actualizadores diferidos", async () => {
+    const detail = await readFile("src/app/(portal)/hojas-de-trabajo/[id]/hoja-detail.tsx", "utf8");
+    const physicalPanel = await readFile("src/app/(portal)/hojas-de-trabajo/[id]/hoja-fisica-panel.tsx", "utf8");
+    assert.match(detail, /function updateHandoffField\(event: React\.ChangeEvent[\s\S]{0,180}const value = event\.currentTarget\.value;\s*setHandoffDraft\(\(draft\) => updateHandoffDraft\(draft, field, value\)\)/);
+    assert.match(physicalPanel, /function updateReceptionField\(event: ChangeEvent[\s\S]{0,180}const value = event\.currentTarget\.value;\s*setReceptionDraft\(\(draft\) => updateReceptionDraft\(draft, field, value\)\)/);
+    assert.doesNotMatch(detail, /setHandoffDraft\(\(draft\) => \(\{[^}]*event\.currentTarget/);
+    assert.doesNotMatch(physicalPanel, /setReceptionDraft\(\(draft\) => \(\{[^}]*event\.currentTarget/);
+
+    let handoff = { persona_entrega: "", persona_recibe_vehiculo: "", observaciones: "" };
+    for (const [field, value] of [["persona_entrega", "Técnico"], ["persona_recibe_vehiculo", "Cliente"], ["observaciones", "Se entrega sin pendientes"]] as const) {
+      const event: { currentTarget: { value: string } | null } = { currentTarget: { value } };
+      const captured = event.currentTarget!.value;
+      const deferred = (draft: typeof handoff) => updateHandoffDraft(draft, field, captured);
+      event.currentTarget = null;
+      handoff = deferred(handoff);
+      assert.equal(handoff[field], value);
+    }
+    assert.deepEqual(toHandoffPayload(handoff), { persona_entrega: { nombre: "Técnico" }, persona_recibe_vehiculo: { nombre: "Cliente" }, observaciones: "Se entrega sin pendientes" });
+    assert.equal(toHandoffPayload({ persona_entrega: " ", persona_recibe_vehiculo: "", observaciones: "" }), undefined);
+
+    let reception = emptyRecepcionDraft();
+    for (const [field, value] of [["agencia", "Agencia prueba"], ["nivel_combustible_porcentaje", "75"], ["observaciones", "Ingreso capturado"]] as const) {
+      const event: { currentTarget: { value: string } | null } = { currentTarget: { value } };
+      const captured = event.currentTarget!.value;
+      const deferred = (draft: typeof reception) => updateReceptionDraft(draft, field, captured);
+      event.currentTarget = null;
+      reception = deferred(reception);
+      assert.equal(reception[field], value);
+    }
   });
 
   it("bloquea doble envío y mapea permisos, conflictos y conexión", () => {

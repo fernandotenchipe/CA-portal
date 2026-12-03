@@ -5,14 +5,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ApiError } from "@/lib/api";
 import { Icon } from "@/components/icon";
+import { FabricationPrintView } from "@/components/fabrication-print-view";
 import { usePortalAuth } from "@/components/portal-auth";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import {
-  PLATFORM_COMPONENTS, buildFabricationPrintDocument, canUseFabrication, cancelFabrication, completePlatformSpecifications, confirmFabrication,
+  PLATFORM_COMPONENTS, canUploadFabricationEvidence, canUseFabrication, cancelFabrication, completePlatformSpecifications, confirmFabrication,
   confirmFabricationEvidence, deleteFabricationEvidence, downloadFabricationEvidence, fabricationErrorMessage,
   finalizeFabrication, getFabricationEvidence, getFabricationOrder, getFabricationVersions, isFabricationVersion, logFabricationPrint,
   requestFabricationEvidenceUpload, saveFabricationDraft, uploadFabricationEvidence, validatePlatformDraft,
-  sameFabricationDraft, updateSelectedId,
+  sameFabricationDraft, updateSelectedId, validateFabricationEvidenceFile,
   type ComponentKey, type ComponentState, type FabricationEvidence, type FabricationOrder, type FabricationSpecs,
   type FabricationVersion, type EvidenceUploadRequest,
 } from "@/lib/fabricacion";
@@ -137,6 +138,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
   const [printVersion, setPrintVersion] = useState<FabricationVersion | null>(null);
   const [printPending, setPrintPending] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  const [fileDragActive, setFileDragActive] = useState(false);
   const [fileCategory, setFileCategory] = useState<FabricationEvidence["categoria"]>("fotografia");
   const [fileBusy, setFileBusy] = useState(false);
   const [versionFileIds, setVersionFileIds] = useState<string[]>([]);
@@ -147,6 +149,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const operationGuard = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     if (!canRead) { setLoading(false); return; }
@@ -167,7 +170,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
       setError(fabricationErrorMessage(cause, "No se pudo cargar la Orden."));
       if (cause instanceof ApiError && cause.status === 401) { await signOut(); router.replace("/login"); }
     } finally { if (!signal?.aborted) setLoading(false); }
-  }, [canRead, orderId, router, signOut]);
+  }, [canRead, orderId, router, signOut, setError, setEvidence, setForm, setLoading, setOrder, setVersions]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -177,10 +180,21 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
 
   useEffect(() => {
     if (!printPending || !printVersion) return;
-    const frame = window.requestAnimationFrame(() => window.print());
+    let active = true;
     const afterPrint = () => { setPrintPending(false); setPrintVersion(null); };
     window.addEventListener("afterprint", afterPrint, { once: true });
-    return () => { window.cancelAnimationFrame(frame); window.removeEventListener("afterprint", afterPrint); };
+    void (async () => {
+      if ("fonts" in document) await document.fonts.ready;
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+      if (!active) return;
+      if (!document.querySelector(".fabrication-print-view")) {
+        setError("No se pudo preparar el documento imprimible. Intenta nuevamente.");
+        setPrintPending(false); setPrintVersion(null);
+        return;
+      }
+      window.print();
+    })();
+    return () => { active = false; window.removeEventListener("afterprint", afterPrint); };
   }, [printPending, printVersion]);
 
   const savedSpecs = order?.especificaciones_borrador ?? {};
@@ -188,18 +202,14 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
   const dirty = Boolean(order) && !sameFabricationDraft(formSpecs, savedSpecs);
   const closed = Boolean(order && (order.estado !== "en_construccion" || order.cancelado_en));
   const formErrors = validatePlatformDraft(formSpecs);
+  const selectedFileError = file ? validateFabricationEvidenceFile(file) : null;
+  const canStartFileUpload = canUploadFabricationEvidence({ canEdit, closed, busy: fileBusy, pending: Boolean(pendingUpload), file });
   const complete = completePlatformSpecifications(formSpecs);
   const componentsByGroup = useMemo(() => {
     const groups = new Map<string, typeof PLATFORM_COMPONENTS>();
     for (const item of PLATFORM_COMPONENTS) groups.set(item.group, [...(groups.get(item.group) ?? []), item]);
     return [...groups.entries()];
   }, []);
-  const printDocument = printVersion ? buildFabricationPrintDocument(printVersion) : null;
-  const printComponentsByGroup = useMemo(() => {
-    const groups = new Map<string, NonNullable<typeof printDocument>["componentes"]>();
-    for (const item of printDocument?.componentes ?? []) groups.set(item.group, [...(groups.get(item.group) ?? []), item]);
-    return [...groups.entries()];
-  }, [printDocument]);
 
   async function runSave(): Promise<FabricationOrder | null> {
     if (!order || !canEdit || closed) return null;
@@ -268,20 +278,30 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
     finally { setSaving(false); }
   }
 
+  function selectEvidenceFile(selected: File | null) {
+    setFile(selected);
+    setFileError("");
+    setFileNotice("");
+    setFileDragActive(false);
+  }
+
   async function uploadSelected() {
     if (!order || !file || fileBusy || closed || !canEdit) return;
+    if (selectedFileError) { setFileError(selectedFileError); return; }
     setFileBusy(true); setFileError(""); setFileNotice("");
+    let confirmationPending = false;
     try {
       const accessToken = await currentToken();
       const upload = await requestFabricationEvidenceUpload({ accessToken, orderId, category: fileCategory, file });
-      setPendingUpload(upload);
       await uploadFabricationEvidence(upload, file);
+      setPendingUpload(upload); confirmationPending = true;
       await confirmFabricationEvidence({ accessToken, orderId, evidenceId: upload.evidencia_id, ticket: upload.upload_ticket });
-      setPendingUpload(null); setFile(null);
+      setPendingUpload(null); confirmationPending = false; setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       setEvidence(await getFabricationEvidence({ accessToken, orderId }));
       setFileNotice("Archivo cargado y confirmado. Permanece privado y vinculado a esta Orden.");
     } catch (cause) {
-      setFileError(safeFileError(cause) + (pendingUpload ? " Puedes reintentar solo la confirmación; no vuelvas a cargar el archivo." : ""));
+      setFileError(safeFileError(cause) + (confirmationPending ? " La carga terminó; puedes reintentar solo la confirmación." : ""));
       if (cause instanceof ApiError && cause.status === 401) { await signOut(); router.replace("/login"); }
     } finally { setFileBusy(false); }
   }
@@ -291,7 +311,9 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
     setFileBusy(true); setFileError(""); setFileNotice("");
     try {
       await confirmFabricationEvidence({ accessToken: await currentToken(), orderId, evidenceId: pendingUpload.evidencia_id, ticket: pendingUpload.upload_ticket });
-      setPendingUpload(null); setFile(null); setEvidence(await getFabricationEvidence({ accessToken: await currentToken(), orderId }));
+      setPendingUpload(null); setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setEvidence(await getFabricationEvidence({ accessToken: await currentToken(), orderId }));
       setFileNotice("Archivo confirmado. No se repitió la carga.");
     } catch (cause) { setFileError(safeFileError(cause) + " El archivo no se volvió a subir."); }
     finally { setFileBusy(false); }
@@ -336,6 +358,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
   if (!order) return <section className="panel fabrication-message fabrication-error" role="alert"><Icon name="info" size={18} /><div><strong>No se pudo abrir la Orden</strong><p>{error || "La Orden no está disponible."}</p><button className="button-secondary" onClick={() => setRefresh((value) => value + 1)} type="button">Reintentar</button><Link className="text-link" href="/fabricacion">Volver al listado</Link></div></section>;
 
   return <>
+    <div className="fabrication-screen-view">
     <div className="fabrication-back-row"><Link className="text-link" href="/fabricacion">← Volver a órdenes</Link></div>
     <div className="page-heading fabrication-detail-heading">
       <div><p className="page-eyebrow">Fabricación · Plataforma</p><h1 className="page-title">Orden de Fabricación #{order.folio_digital}</h1><p className="page-subtitle">Hoja {order.hoja?.folio_fisico ?? order.folio_fisico} · {order.cliente?.nombre ?? order.cliente_nombre} · {order.camion?.numero_serie ?? order.numero_serie}</p></div>
@@ -386,25 +409,33 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
       {!complete && <p className="fabrication-validation-hint">Para confirmar: selecciona tipo Plataforma y captura largo, ancho y alto con valores mayores que cero. Ningún componente opcional es obligatorio.</p>}
     </section>}
 
-    {printDocument && <section aria-label="Documento de fabricación para impresión" className="fabrication-print-view"><header className="fabrication-print-header"><div><p>Carrocerías Aguirre</p><span>Orden de Fabricación · Plataforma</span></div><h1>{printDocument.folio}</h1><div><strong>Versión V{printDocument.version}</strong><span>{dateLabel(printDocument.fecha)}</span></div></header><section className="fabrication-print-identification"><h2>Identificación</h2><dl><div><dt>Hoja de Trabajo</dt><dd>{printDocument.folioHoja || "—"}</dd></div><div><dt>Cliente</dt><dd>{printDocument.cliente || "—"}</dd></div>{printDocument.razonSocial && <div><dt>Razón social</dt><dd>{printDocument.razonSocial}</dd></div>}{printDocument.camion.map((item) => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl></section><section><h2>Dimensiones exteriores</h2><dl className="fabrication-print-dimensions">{printDocument.dimensiones.map((item) => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl></section>{printComponentsByGroup.map(([group, items]) => <section className="fabrication-print-components" key={group}><h2>{group}</h2><ul>{items.map((item) => <li key={item.label}><strong>{item.label}</strong><span>{item.state}{item.quantity === undefined ? "" : ` · Cantidad: ${item.quantity}`}</span></li>)}</ul></section>)}{printDocument.observaciones && <section><h2>Observaciones</h2><p className="fabrication-print-notes">{printDocument.observaciones}</p></section>}{printDocument.especificacionesEspeciales && <section><h2>Especificaciones especiales</h2><p className="fabrication-print-notes">{printDocument.especificacionesEspeciales}</p></section>}<footer>Documento generado desde la versión confirmada V{printDocument.version}. La solicitud de impresión quedó registrada; esto no confirma una impresión física.</footer></section>}
-
     <section className="panel fabrication-files-panel">
       <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Archivos privados</p><h2>Fotografías y documentos técnicos</h2><p>Adjuntos propios de fabricación; no pertenecen a las evidencias de recepción.</p></div></div>
       {fileNotice && <div className="callout success-callout" role="status"><Icon name="check" size={16} /><span>{fileNotice}</span></div>}
       {fileError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{fileError}</p></div>}
       {!closed && <div className="fabrication-upload-row">
-        <label className="fabrication-upload-file"><span>Selecciona archivo</span><input accept="image/jpeg,image/png,image/webp,application/pdf" disabled={!canEdit || fileBusy} onChange={(event) => setFile(event.currentTarget.files?.[0] ?? null)} type="file" /></label>
+        <div className="fabrication-upload-file">
+          <span id="fabrication-file-picker-label">Agregar archivo</span>
+          <input accept="image/jpeg,image/png,image/webp,application/pdf" aria-hidden="true" className="visually-hidden" disabled={!canEdit || fileBusy} onChange={(event) => selectEvidenceFile(event.currentTarget.files?.[0] ?? null)} ref={fileInputRef} tabIndex={-1} type="file" />
+          <button aria-describedby="fabrication-file-picker-help" aria-label={file ? `Archivo seleccionado: ${file.name}. Activar para reemplazar.` : "Seleccionar o soltar un archivo"} className={`fabrication-dropzone${fileDragActive ? " is-drag-active" : ""}${file ? " has-file" : ""}`} disabled={!canEdit || fileBusy} onClick={() => fileInputRef.current?.click()} onDragEnter={(event) => { event.preventDefault(); if (canEdit && !fileBusy) setFileDragActive(true); }} onDragLeave={(event) => { event.preventDefault(); setFileDragActive(false); }} onDragOver={(event) => { event.preventDefault(); if (canEdit && !fileBusy) setFileDragActive(true); }} onDrop={(event) => { event.preventDefault(); selectEvidenceFile(event.dataTransfer.files?.[0] ?? null); }} type="button">
+            <span className="fabrication-dropzone-icon"><Icon name="arrow-down" size={19} /></span>
+            <span className="fabrication-dropzone-copy">{file ? <><strong>{file.name}</strong><small>{formatBytes(file.size)} · Haz clic o suelta otro archivo para reemplazarlo</small></> : <strong>Arrastra un archivo aquí o haz clic para seleccionarlo</strong>}</span>
+          </button>
+          <small className="fabrication-dropzone-help" id="fabrication-file-picker-help">JPG, PNG, WebP o PDF · Máximo 20 MiB</small>
+          {file && <div className="fabrication-selected-file-actions"><button className="button-secondary row-edit-button" disabled={fileBusy} onClick={() => { selectEvidenceFile(null); if (fileInputRef.current) fileInputRef.current.value = ""; }} type="button">Quitar archivo</button></div>}
+          {selectedFileError && <small className="field-error" role="alert">{selectedFileError}</small>}
+        </div>
         <label className="fabrication-filter"><span>Clasificación</span><select disabled={!canEdit || fileBusy} onChange={(event) => setFileCategory(event.currentTarget.value as FabricationEvidence["categoria"])} value={fileCategory}><option value="fotografia">Fotografía</option><option value="plano">Plano</option><option value="documento_tecnico">Documento técnico</option></select></label>
-        <button className="button-primary" disabled={!canEdit || !file || fileBusy || Boolean(pendingUpload)} onClick={() => void uploadSelected()} type="button">{fileBusy ? "Procesando archivo…" : "Cargar archivo privado"}</button>
+        <button className="button-primary" disabled={!canStartFileUpload} onClick={() => void uploadSelected()} title={!canEdit ? "Tu perfil no tiene permiso para cargar archivos." : !file ? "Selecciona un archivo primero." : selectedFileError ?? undefined} type="button">{fileBusy ? "Procesando archivo…" : "Cargar archivo privado"}</button>
         {pendingUpload && <button className="button-secondary" disabled={fileBusy} onClick={() => void retryUploadConfirmation()} type="button">Reintentar solo confirmación</button>}
       </div>}
       {!canEdit && !closed && <p className="fabrication-permission-note">Tu perfil no tiene permiso para cargar o dar de baja archivos.</p>}
+      {closed && <p className="fabrication-permission-note">La Orden o la Hoja vinculada está finalizada o cancelada; no se admiten nuevas cargas.</p>}
       <div className="fabrication-evidence-list">{evidence.filter((row) => !row.eliminada_en).length === 0 ? <p className="fabrication-empty-inline">No hay archivos activos en esta Orden.</p> : evidence.filter((row) => !row.eliminada_en).map((row) => <article className="fabrication-file-row" key={row.id}>
         {canConfirm && !closed && !row.eliminada_en && <label className="fabrication-file-version-select"><input checked={versionFileIds.includes(row.id)} disabled={saving} onChange={(event) => { const checked = event.currentTarget.checked; setVersionFileIds((current) => updateSelectedId(current, row.id, checked)); }} type="checkbox" /><span>Incluir en versión</span></label>}
         <span className="fabrication-file-icon"><Icon name="file" size={18} /></span><div className="fabrication-file-info"><strong>{row.nombre_archivo}</strong><small>{row.categoria === "fotografia" ? "Fotografía" : row.categoria === "plano" ? "Plano" : "Documento técnico"} · {formatBytes(row.tamano_bytes)} · {dateLabel(row.subida_en)}</small>{row.vinculada_a_version && <span className="fabrication-file-linked">Vinculado a versión confirmada</span>}</div>
         <div className="table-actions"><button className="button-secondary row-edit-button" disabled={!canDownload} onClick={() => void downloadFile(row)} type="button">Descargar</button>{!closed && <button className="button-secondary row-edit-button" disabled={!canEdit || fileBusy || row.vinculada_a_version} onClick={() => void removeFile(row)} title={row.vinculada_a_version ? "El archivo está protegido por una versión confirmada" : "Dar de baja de forma lógica"} type="button">Dar de baja</button>}</div>
       </article>)}</div>
-      <p className="hoja-private-note">Las descargas usan autorización temporal. No se muestran rutas internas ni enlaces permanentes.</p>
     </section>
 
     <section className="panel fabrication-history-panel">
@@ -421,5 +452,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
       {cancelOpen && <div className="fabrication-cancel-form"><label className="fabrication-field"><span>Motivo de cancelación <b>Obligatorio</b></span><textarea maxLength={1000} onChange={(event) => setCancelReason(event.currentTarget.value)} rows={3} value={cancelReason} /></label><button className="button-secondary" disabled={saving} onClick={() => { setCancelOpen(false); setCancelReason(""); }} type="button">Volver</button><button className="button-primary" disabled={saving || !cancelReason.trim() || !canCancel} onClick={() => void cancelOrder()} type="button">{saving ? "Procesando…" : "Confirmar cancelación"}</button></div>}
       {!canFinalize && !closed && <span className="fabrication-permission-note">Sin permiso para finalizar fabricación.</span>}
     </div>
+    </div>
+    {printVersion && <FabricationPrintView version={printVersion} />}
   </>;
 }

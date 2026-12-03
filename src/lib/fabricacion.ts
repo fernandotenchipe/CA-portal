@@ -129,6 +129,21 @@ export interface EvidenceUploadRequest {
   evidencia_id: string; categoria: FabricationEvidence["categoria"]; upload_url: string; token: string; upload_ticket: string; expires_in_seconds: number;
 }
 
+export const MAX_FABRICATION_EVIDENCE_BYTES = 20 * 1024 * 1024;
+const fabricationEvidenceMimeTypes = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
+
+export function validateFabricationEvidenceFile(file: Pick<File, "name" | "type" | "size">): string | null {
+  if (!file.name.trim() || file.name.trim().length > 240) return "El nombre del archivo debe tener entre 1 y 240 caracteres.";
+  if (!Number.isSafeInteger(file.size) || file.size < 1) return "El archivo está vacío o su tamaño no es válido.";
+  if (!fabricationEvidenceMimeTypes.has(file.type.trim().toLowerCase())) return "Formato no permitido. Selecciona JPG, PNG, WebP o PDF.";
+  if (file.size > MAX_FABRICATION_EVIDENCE_BYTES) return "El archivo supera el límite predeterminado de 20 MiB. El servidor puede aplicar un límite menor.";
+  return null;
+}
+
+export function canUploadFabricationEvidence(args: { canEdit: boolean; closed: boolean; busy: boolean; pending: boolean; file: Pick<File, "name" | "type" | "size"> | null }): boolean {
+  return args.canEdit && !args.closed && !args.busy && !args.pending && args.file !== null && validateFabricationEvidenceFile(args.file) === null;
+}
+
 const permissions = {
   consultar: "ordenes_fabricacion.consultar", crear: "ordenes_fabricacion.crear", editar: "ordenes_fabricacion.editar",
   confirmar: "ordenes_fabricacion.confirmar", finalizar: "ordenes_fabricacion.finalizar", cancelar: "ordenes_fabricacion.cancelar",

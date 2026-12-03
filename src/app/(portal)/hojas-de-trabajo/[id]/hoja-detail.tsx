@@ -5,11 +5,11 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { usePortalAuth } from "@/components/portal-auth";
 import { Icon } from "@/components/icon";
-import { ApiError, createTrabajo, finalizeDocumentoCorto, finalizeTrabajo, getAllClientes, getAllUnidadesForCliente, getDocumentoCorto, getInventarioChecklists, getTrabajos, updateDocumentoCorto, updateTrabajo, type ChecklistVersion, type Cliente, type DatosEntregaPayload, type DocumentoCorto, type Trabajo, type Unidad } from "@/lib/api";
+import { ApiError, createTrabajo, finalizeDocumentoCorto, finalizeTrabajo, getAllClientes, getAllUnidadesForCliente, getDocumentoCorto, getInventarioChecklists, getTrabajos, updateDocumentoCorto, updateTrabajo, type ChecklistVersion, type Cliente, type DocumentoCorto, type Trabajo, type Unidad } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { HojaFisicaPanel } from "./hoja-fisica-panel";
 import { buildHojaPrintData } from "@/lib/hoja-print";
-import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyTrabajoDraft, hojaToDraft, mapHojaError, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, validateHojaDraft, validateTrabajoDraft, trabajoToDraft, type HojaDraft, type HojaField, type TrabajoDraft, type TrabajoField } from "@/lib/hojas-form";
+import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyTrabajoDraft, hojaToDraft, mapHojaError, toHandoffPayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, validateHojaDraft, validateTrabajoDraft, trabajoToDraft, updateHandoffDraft, type HandoffDraft, type HojaDraft, type HojaField, type TrabajoDraft, type TrabajoField } from "@/lib/hojas-form";
 import { canUseFabrication, createFabricationOrder, fabricationErrorMessage, replaceSheetServiceTypes, SERVICE_OPTIONS, updateServiceTypes, type ServiceType } from "@/lib/fabricacion";
 
 async function token() {
@@ -33,6 +33,7 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
   const [serviceSaving, setServiceSaving] = useState(false);
   const [serviceError, setServiceError] = useState("");
   const [fabricationCreating, setFabricationCreating] = useState(false);
+  const [creationRetryPending, setCreationRetryPending] = useState(false);
   const [documento, setDocumento] = useState<DocumentoCorto | null>(null); const [trabajos, setTrabajos] = useState<Trabajo[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]); const [unidades, setUnidades] = useState<Unidad[]>([]);
   const [loading, setLoading] = useState(true); const [error, setError] = useState(""); const [workError, setWorkError] = useState(""); const [success, setSuccess] = useState("");
@@ -41,9 +42,10 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
   const [sheetErrors, setSheetErrors] = useState<Partial<Record<HojaField, string>>>({}); const [sheetSaving, setSheetSaving] = useState(false); const [sheetError, setSheetError] = useState("");
   const [workEditor, setWorkEditor] = useState<Trabajo | "new" | null>(null); const [workDraft, setWorkDraft] = useState<TrabajoDraft>(emptyTrabajoDraft()); const [workErrors, setWorkErrors] = useState<Partial<Record<TrabajoField, string>>>({}); const [workSaving, setWorkSaving] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<"sheet" | Trabajo | null>(null); const [confirming, setConfirming] = useState(false);
-  const [handoffDraft, setHandoffDraft] = useState({ persona_entrega: "", persona_recibe_vehiculo: "", observaciones: "" });
+  const [handoffDraft, setHandoffDraft] = useState<HandoffDraft>({ persona_entrega: "", persona_recibe_vehiculo: "", observaciones: "" });
   const [inventoryUnsaved, setInventoryUnsaved] = useState(false); const [inventorySaving, setInventorySaving] = useState(false);
   const sheetGuard = useRef(createSubmissionGuard()); const workGuard = useRef(createSubmissionGuard()); const finalizationGuard = useRef(createSubmissionGuard());
+  const serviceActionGuard = useRef(createSubmissionGuard());
 
   useEffect(() => {
     let active = true;
@@ -102,6 +104,11 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
   }, [editSheet, documento, sheetDraft?.cliente_id]);
 
   async function retry() { if (error.includes("sesión")) { await signOut(); router.replace("/login"); } else setRefresh((v) => v + 1); }
+  function updateHandoffField(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>, field: keyof HandoffDraft) {
+    const value = event.currentTarget.value;
+    setHandoffDraft((draft) => updateHandoffDraft(draft, field, value));
+  }
+
   function startEditSheet() { if (!documento) return; setSheetDraft(hojaToDraft(documento)); setSheetErrors({}); setSheetError(""); setEditSheet(true); }
   async function saveSheet(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (!documento || !sheetDraft || sheetSaving || !sheetGuard.current.acquire()) return;
@@ -125,41 +132,59 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
     } catch (cause) { const mapped = mapHojaError(cause, "work"); setWorkError(mapped.message); if (mapped.status === 401) { await signOut(); router.replace("/login"); } }
     finally { workGuard.current.release(); setWorkSaving(false); }
   }
-  async function saveServiceClassification() {
-    if (!documento || !canEdit || isClosed || serviceSaving) return;
-    setServiceSaving(true); setServiceError("");
+  async function handleServiceAction() {
+    if (!documento || !canEdit || isClosed || serviceSaving || fabricationCreating) return;
+    const linkedOrder = documento.orden_fabricacion;
+    const wantsManufacturing = serviceTypesDraft.includes("fabricacion_nueva") && !linkedOrder;
+    const retryCreationOnly = creationRetryPending && !linkedOrder;
+    const originalTypes = documento.tipos_servicio ?? [];
+    const classificationChanged = serviceTypesDraft.length !== originalTypes.length || serviceTypesDraft.some((type) => !originalTypes.includes(type));
+    if (wantsManufacturing && !canCreateFabrication) return;
+    if (!wantsManufacturing && !classificationChanged) return;
+    if (!serviceActionGuard.current.acquire()) return;
+
+    setServiceSaving(true); setServiceError(""); setSuccess("");
+    let classificationSaved = !classificationChanged || retryCreationOnly;
     try {
       const { accessToken } = await token();
-      const saved = await replaceSheetServiceTypes({ accessToken, sheetId: documentoId, types: serviceTypesDraft });
-      setServiceTypesDraft(saved); setSuccess("La clasificación de servicios se guardó."); setRefresh((value) => value + 1);
+      if (classificationChanged && !retryCreationOnly) {
+        const saved = await replaceSheetServiceTypes({ accessToken, sheetId: documentoId, types: serviceTypesDraft });
+        classificationSaved = true;
+        setServiceTypesDraft(saved);
+        setDocumento((current) => current ? { ...current, tipos_servicio: saved } : current);
+      }
+      if (wantsManufacturing) {
+        setFabricationCreating(true);
+        const order = await createFabricationOrder({ accessToken, sheetId: documento.id });
+        setCreationRetryPending(false);
+        router.push("/fabricacion/" + order.id);
+        return;
+      }
+      setCreationRetryPending(false);
+      setSuccess("La clasificación de servicios se guardó.");
     } catch (cause) {
-      setServiceError(fabricationErrorMessage(cause, "No se pudo guardar la clasificación."));
+      if (wantsManufacturing && classificationSaved) {
+        setCreationRetryPending(true);
+        setSuccess("La clasificación de servicios quedó guardada.");
+        setServiceError(`No se pudo crear la Orden de Fabricación. Reintenta para continuar únicamente con su creación. ${fabricationErrorMessage(cause, "Error al crear la Orden.")}`);
+        setRefresh((value) => value + 1);
+      } else {
+        setCreationRetryPending(false);
+        setServiceError(fabricationErrorMessage(cause, "No se pudo guardar la clasificación de servicios."));
+      }
       if (cause instanceof ApiError && cause.status === 401) { await signOut(); router.replace("/login"); }
-    } finally { setServiceSaving(false); }
-  }
-  async function createOrderFromSheet() {
-    if (!documento || !canCreateFabrication || fabricationCreating || documento.orden_fabricacion) return;
-    setFabricationCreating(true); setServiceError("");
-    try {
-      const { accessToken } = await token();
-      const order = await createFabricationOrder({ accessToken, sheetId: documento.id });
-      router.push("/fabricacion/" + order.id);
-    } catch (cause) {
-      setServiceError(fabricationErrorMessage(cause, "No se pudo crear la Orden."));
-      setRefresh((value) => value + 1);
-      if (cause instanceof ApiError && cause.status === 401) { await signOut(); router.replace("/login"); }
-    } finally { setFabricationCreating(false); }
+    } finally {
+      serviceActionGuard.current.release();
+      setServiceSaving(false); setFabricationCreating(false);
+    }
   }
   async function confirmFinalize() {
     if (!confirmTarget || confirming || !finalizationGuard.current.acquire()) return; setConfirming(true); setWorkError("");
     const target = confirmTarget;
     try { const { accessToken } = await token();
       if (target === "sheet") {
-        const entrega: DatosEntregaPayload = {};
-        if (handoffDraft.persona_entrega.trim()) entrega.persona_entrega = { nombre: handoffDraft.persona_entrega.trim() };
-        if (handoffDraft.persona_recibe_vehiculo.trim()) entrega.persona_recibe_vehiculo = { nombre: handoffDraft.persona_recibe_vehiculo.trim() };
-        if (handoffDraft.observaciones.trim()) entrega.observaciones = handoffDraft.observaciones.trim();
-        await finalizeDocumentoCorto({ accessToken, documentoId, ...(Object.keys(entrega).length ? { entrega } : {}) });
+        const entrega = toHandoffPayload(handoffDraft);
+        await finalizeDocumentoCorto({ accessToken, documentoId, ...(entrega ? { entrega } : {}) });
       } else await finalizeTrabajo({ accessToken, trabajoId: target.id });
       setSuccess(target === "sheet" ? "La hoja quedó finalizada." : "El trabajo quedó finalizado."); setConfirmTarget(null); setHandoffDraft({ persona_entrega: "", persona_recibe_vehiculo: "", observaciones: "" }); setRefresh((v) => v + 1);
     } catch (cause) { const mapped = mapHojaError(cause, target === "sheet" ? "finalize" : "work"); setWorkError(mapped.message); if (mapped.status === 401) { await signOut(); router.replace("/login"); } }
@@ -172,6 +197,13 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
   if (loading) return <section className="panel hoja-detail-state"><span className="spinner" /><p>Cargando hoja de trabajo…</p></section>;
   if (error || !documento) return <section className="panel hoja-detail-state" role="alert"><Icon name="info" size={22} /><h2>No se pudo abrir la hoja</h2><p>{error || "La hoja no está disponible."}</p><button className="button-primary" onClick={() => void retry()} type="button">Reintentar</button></section>;
   const isClosed = documento.estado_trabajo === "finalizado" || Boolean(documento.cancelado_en);
+  const hasLinkedOrder = Boolean(documento.orden_fabricacion);
+  const wantsManufacturing = serviceTypesDraft.includes("fabricacion_nueva") && !hasLinkedOrder;
+  const retryCreationOnly = creationRetryPending && !hasLinkedOrder;
+  const savedServiceTypes = documento.tipos_servicio ?? [];
+  const classificationChanged = serviceTypesDraft.length !== savedServiceTypes.length || serviceTypesDraft.some((type) => !savedServiceTypes.includes(type));
+  const serviceActionDisabled = serviceSaving || fabricationCreating || !canEdit || isClosed || (!wantsManufacturing && !classificationChanged) || (wantsManufacturing && !canCreateFabrication);
+  const serviceActionLabel = serviceSaving ? (fabricationCreating ? "Creando orden…" : "Guardando clasificación…") : retryCreationOnly ? "Reintentar creación de orden" : wantsManufacturing ? "Guardar y crear orden de fabricación" : "Guardar clasificación";
   const workEditingAllowed = !isClosed;
   const snapshotClient = documento.recepcion ? documento.recepcion.cliente_nombre_snapshot ?? "Sin capturar" : `${documento.cliente_nombre} · maestro actual (sin snapshot)`;
   const snapshotSerial = documento.recepcion ? documento.recepcion.numero_serie_snapshot ?? "Sin capturar" : `${documento.numero_serie} · maestro actual (sin snapshot)`;
@@ -194,18 +226,18 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
       <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Clasificación de servicios</p><h2 id="fabrication-sheet-title">Servicios de esta Hoja</h2><p>Puedes combinar fabricación nueva, reparación y modificación.</p></div></div>
       <fieldset className="service-classification-options" disabled={!canEdit || isClosed || serviceSaving}>
         <legend>Selecciona los servicios solicitados</legend>
-        {SERVICE_OPTIONS.map((option) => <label key={option.value}><input checked={serviceTypesDraft.includes(option.value)} disabled={Boolean(documento.orden_fabricacion) && option.value === "fabricacion_nueva"} onChange={(event) => { const checked = event.currentTarget.checked; setServiceTypesDraft((current) => updateServiceTypes(current, option.value, checked)); }} type="checkbox" />{option.label}</label>)}
+        {SERVICE_OPTIONS.map((option) => <label key={option.value}><input checked={serviceTypesDraft.includes(option.value)} disabled={Boolean(documento.orden_fabricacion) && option.value === "fabricacion_nueva"} onChange={(event) => { const checked = event.currentTarget.checked; setServiceTypesDraft((current) => updateServiceTypes(current, option.value, checked)); setCreationRetryPending(false); setServiceError(""); setSuccess(""); }} type="checkbox" />{option.label}</label>)}
         {documento.orden_fabricacion && <small>Fabricación nueva permanece seleccionada mientras exista la Orden vinculada.</small>}
       </fieldset>
       {serviceError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{serviceError}</p></div>}
       {!isClosed && canEdit && <div className="fabrication-sheet-actions">
-        <button className="button-secondary" disabled={serviceSaving || (serviceTypesDraft.length === (documento.tipos_servicio ?? []).length && serviceTypesDraft.every((item) => documento.tipos_servicio?.includes(item)))} onClick={() => void saveServiceClassification()} type="button">{serviceSaving ? "Guardando…" : "Guardar clasificación"}</button>
-        {!documento.orden_fabricacion && serviceTypesDraft.includes("fabricacion_nueva") && <button className="button-primary" disabled={!canCreateFabrication || fabricationCreating || !documento.tipos_servicio?.includes("fabricacion_nueva")} onClick={() => void createOrderFromSheet()} title={!canCreateFabrication ? "Tu perfil no tiene permiso para crear Órdenes" : documento.tipos_servicio?.includes("fabricacion_nueva") ? "Crear una Orden vinculada a esta Hoja" : "Guarda primero la clasificación de servicios"} type="button">{fabricationCreating ? "Creando orden…" : documento.tipos_servicio?.includes("fabricacion_nueva") ? "Crear Orden de Fabricación" : "Guarda la clasificación primero"}</button>}
+        <button className="button-primary" disabled={serviceActionDisabled} onClick={() => void handleServiceAction()} type="button">{serviceActionLabel}</button>
       </div>}
       {!canEdit && !documento.orden_fabricacion && !isClosed && <p className="fabrication-permission-note">Tu perfil no tiene permiso para cambiar la clasificación.</p>}
+      {wantsManufacturing && !canCreateFabrication && !isClosed && <p className="fabrication-permission-note">Tu perfil no tiene permiso para crear Órdenes de Fabricación.</p>}
       {documento.orden_fabricacion ? <div className="fabrication-linked-order">
         <div><span className="page-eyebrow">Orden vinculada</span><strong>{documento.orden_fabricacion.folio_digital}</strong><small>{documento.orden_fabricacion.cancelada ? "Cancelada" : documento.orden_fabricacion.estado === "finalizado" ? "Fabricación terminada" : "Fabricación pendiente"} · {documento.orden_fabricacion.ultima_version ? "V" + documento.orden_fabricacion.ultima_version : "Sin versión confirmada"}</small></div>
-        <Link className="button-secondary" href={"/fabricacion/" + documento.orden_fabricacion.id}>Ver Orden de Fabricación</Link>
+        <Link className="button-secondary" href={"/fabricacion/" + documento.orden_fabricacion.id}>Ver orden de fabricación</Link>
         {documento.orden_fabricacion.estado === "en_construccion" && !documento.orden_fabricacion.cancelada && <p role="status">La Hoja no podrá finalizarse mientras la fabricación siga pendiente.</p>}
       </div> : !serviceTypesDraft.includes("fabricacion_nueva") && <p className="fabrication-validation-hint">Clasifica la Hoja como Fabricación nueva para habilitar la creación de una Orden.</p>}
     </section>
@@ -219,7 +251,7 @@ export function HojaDetail({ documentoId }: { documentoId: string }) {
 
     {workEditor && <div className="dialog-backdrop" role="presentation"><section aria-labelledby="trabajo-form-title" aria-modal="true" className="cliente-dialog hoja-dialog" role="dialog"><header className="cliente-dialog-header"><div><p className="page-eyebrow">Hoja {documento.folio_fisico}</p><h2 id="trabajo-form-title">{workEditor === "new" ? "Agregar trabajo" : `Editar trabajo ${workEditor.numero_orden}`}</h2><p>Usa solo la descripción y valores admitidos por el módulo.</p></div><button aria-label="Cerrar formulario" className="icon-button" disabled={workSaving} onClick={() => setWorkEditor(null)} type="button"><Icon name="close" size={18} /></button></header><form noValidate onSubmit={(event) => void saveWork(event)}><div className="cliente-form-fields hoja-form-fields"><div className="cliente-form-field hoja-wide"><label htmlFor="trabajo-description">Descripción <span className="field-requirement">Obligatoria</span></label><input aria-invalid={Boolean(workErrors.descripcion)} id="trabajo-description" onChange={(event) => setWorkField("descripcion", event.currentTarget.value)} value={workDraft.descripcion} />{workErrors.descripcion && <small className="field-error">{workErrors.descripcion}</small>}</div><div className="cliente-form-field"><label htmlFor="trabajo-cantidad">Cantidad <span className="field-requirement">Opcional</span></label><input aria-invalid={Boolean(workErrors.cantidad)} id="trabajo-cantidad" min="0.001" onChange={(event) => setWorkField("cantidad", event.currentTarget.value)} step="0.001" type="number" value={workDraft.cantidad} />{workErrors.cantidad && <small className="field-error">{workErrors.cantidad}</small>}</div><div className="cliente-form-field"><label htmlFor="trabajo-unit">Unidad de medida <span className="field-requirement">Opcional</span></label><input id="trabajo-unit" onChange={(event) => setWorkField("unidad_medida", event.currentTarget.value)} value={workDraft.unidad_medida} /></div><div className="cliente-form-field"><label htmlFor="trabajo-price">Precio unitario <span className="field-requirement">Opcional</span></label><input aria-invalid={Boolean(workErrors.precio_unitario)} id="trabajo-price" min="0" onChange={(event) => setWorkField("precio_unitario", event.currentTarget.value)} step="0.01" type="number" value={workDraft.precio_unitario} />{workErrors.precio_unitario && <small className="field-error">{workErrors.precio_unitario}</small>}</div><div className="cliente-form-field hoja-wide"><label htmlFor="trabajo-notes">Observaciones <span className="field-requirement">Opcionales</span></label><textarea id="trabajo-notes" onChange={(event) => setWorkField("observaciones", event.currentTarget.value)} rows={3} value={workDraft.observaciones} /></div></div>{workError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{workError}</p></div>}<footer className="cliente-dialog-footer"><button className="button-secondary" disabled={workSaving} onClick={() => setWorkEditor(null)} type="button">Cancelar</button><button className="button-primary" disabled={workSaving} type="submit">{workSaving ? "Guardando…" : "Guardar trabajo"}</button></footer></form></section></div>}
 
-    {confirmTarget && <div className="dialog-backdrop" role="presentation"><section aria-labelledby="finalize-title" aria-modal="true" className="cliente-dialog hoja-confirm-dialog hoja-finalize-dialog" role="dialog"><header className="cliente-dialog-header"><div><p className="page-eyebrow">Confirmación</p><h2 id="finalize-title">{confirmTarget === "sheet" ? "Finalizar Hoja Corta" : "Finalizar trabajo"}</h2><p>{alert(confirmTarget)}</p></div></header>{confirmTarget === "sheet" && <div className="hoja-finalize-fields"><p>Los siguientes datos de entrega son opcionales. La fecha y el usuario que finalizan se registran automáticamente.</p><div className="cliente-form-field"><label htmlFor="entrega-persona">Persona que entrega</label><input disabled={confirming} id="entrega-persona" onChange={(event) => setHandoffDraft((draft) => ({ ...draft, persona_entrega: event.currentTarget.value }))} value={handoffDraft.persona_entrega} /></div><div className="cliente-form-field"><label htmlFor="entrega-recibe">Persona que recibe el vehículo</label><input disabled={confirming} id="entrega-recibe" onChange={(event) => setHandoffDraft((draft) => ({ ...draft, persona_recibe_vehiculo: event.currentTarget.value }))} value={handoffDraft.persona_recibe_vehiculo} /></div><div className="cliente-form-field"><label htmlFor="entrega-observaciones">Observaciones de entrega</label><textarea disabled={confirming} id="entrega-observaciones" onChange={(event) => setHandoffDraft((draft) => ({ ...draft, observaciones: event.currentTarget.value }))} rows={3} value={handoffDraft.observaciones} /></div><small>Al finalizar, la edición ordinaria de recepción e inventario se bloqueará. No se requiere firma, inventario completo ni finalizar los trabajos pendientes.</small></div>}<footer className="cliente-dialog-footer"><button className="button-secondary" disabled={confirming} onClick={() => { setConfirmTarget(null); setHandoffDraft({ persona_entrega: "", persona_recibe_vehiculo: "", observaciones: "" }); }} type="button">Cancelar</button><button className="button-primary" disabled={confirming} onClick={() => void confirmFinalize()} type="button">{confirming ? "Procesando…" : confirmTarget === "sheet" ? "Confirmar y cerrar hoja" : "Confirmar"}</button></footer></section></div>}
+    {confirmTarget && <div className="dialog-backdrop" role="presentation"><section aria-labelledby="finalize-title" aria-modal="true" className="cliente-dialog hoja-confirm-dialog hoja-finalize-dialog" role="dialog"><header className="cliente-dialog-header"><div><p className="page-eyebrow">Confirmación</p><h2 id="finalize-title">{confirmTarget === "sheet" ? "Finalizar Hoja Corta" : "Finalizar trabajo"}</h2><p>{alert(confirmTarget)}</p></div></header>{confirmTarget === "sheet" && <div className="hoja-finalize-fields"><p>Los siguientes datos de entrega son opcionales. La fecha y el usuario que finalizan se registran automáticamente.</p><div className="cliente-form-field"><label htmlFor="entrega-persona">Persona que entrega</label><input disabled={confirming} id="entrega-persona" onChange={(event) => updateHandoffField(event, "persona_entrega")} value={handoffDraft.persona_entrega} /></div><div className="cliente-form-field"><label htmlFor="entrega-recibe">Persona que recibe el vehículo</label><input disabled={confirming} id="entrega-recibe" onChange={(event) => updateHandoffField(event, "persona_recibe_vehiculo")} value={handoffDraft.persona_recibe_vehiculo} /></div><div className="cliente-form-field"><label htmlFor="entrega-observaciones">Observaciones de entrega</label><textarea disabled={confirming} id="entrega-observaciones" onChange={(event) => updateHandoffField(event, "observaciones")} rows={3} value={handoffDraft.observaciones} /></div><small>Al finalizar, la edición ordinaria de recepción e inventario se bloqueará. No se requiere firma, inventario completo ni finalizar los trabajos pendientes.</small></div>}<footer className="cliente-dialog-footer"><button className="button-secondary" disabled={confirming} onClick={() => { setConfirmTarget(null); setHandoffDraft({ persona_entrega: "", persona_recibe_vehiculo: "", observaciones: "" }); }} type="button">Cancelar</button><button className="button-primary" disabled={confirming} onClick={() => void confirmFinalize()} type="button">{confirming ? "Procesando…" : confirmTarget === "sheet" ? "Confirmar y cerrar hoja" : "Confirmar"}</button></footer></section></div>}
     </div>
     <section aria-label="Vista para impresión" className="hoja-print-view">
       <header className="hoja-print-header"><div><p>Carrocerías Aguirre</p><span>Hoja de Trabajo</span></div><h1>{printData.folio}</h1><div className="hoja-print-date"><strong>{dateLabel(printData.fecha)}</strong><span>{printData.estado}</span></div></header>

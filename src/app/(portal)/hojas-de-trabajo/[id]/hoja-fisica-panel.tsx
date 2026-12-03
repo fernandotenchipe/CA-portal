@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { usePortalAuth } from "@/components/portal-auth";
 import { Icon } from "@/components/icon";
 import { InventoryCaptureList } from "@/components/inventory-capture-list";
 import { addInventarioItem, ApiError, createInventarioHoja, getInventarioChecklists, type AceptacionHoja, type ChecklistVersion, type DocumentoCorto, type EstadoInventario, type InventarioHoja, type RecepcionHoja, updateInventarioItem, updateRecepcionHoja } from "@/lib/api";
-import { emptyRecepcionDraft, mapHojaError, toReceptionUpdatePayload, validateRecepcionDraft, type RecepcionDraft } from "@/lib/hojas-form";
+import { emptyRecepcionDraft, mapHojaError, toReceptionUpdatePayload, updateReceptionDraft, validateRecepcionDraft, type RecepcionDraft } from "@/lib/hojas-form";
 import { countCapturedInventoryItems, draftFromInventoryItem, draftsFromInventory, getDirtyInventoryChanges, orderInventoryItems, patchInventoryDraft, saveInventoryChanges } from "@/lib/inventario-form";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { EvidencePanel } from "./evidence-panel";
@@ -76,6 +76,12 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
   const [showAdditionalForm, setShowAdditionalForm] = useState(false);
   const [additional, setAdditional] = useState({ codigo: "", etiqueta: "", estado_codigo: "" as EstadoInventario | "", observaciones: "" });
   const inFlight = useRef(new Set<string>());
+
+  function updateReceptionField(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>, field: keyof RecepcionDraft) {
+    const value = event.currentTarget.value;
+    setReceptionDraft((draft) => updateReceptionDraft(draft, field, value));
+    if (field === "nivel_combustible_porcentaje") setFuelError("");
+  }
 
   useEffect(() => {
     let active = true;
@@ -245,13 +251,13 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
       <form className="hoja-physical-form" onSubmit={(event) => void saveReception(event)}>
         <div className="hoja-section-heading"><span>Datos capturados en recepción</span><small>{closed ? "Bloqueados al cerrar la hoja" : "Opcionales"}</small></div>
         <div className="cliente-form-fields hoja-form-fields hoja-reception-fields">
-          <div className="cliente-form-field"><label htmlFor="recepcion-agencia">Agencia</label><input disabled={!editable || savingReception} id="recepcion-agencia" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, agencia: event.currentTarget.value }))} value={receptionDraft.agencia} /></div>
-          <div className="cliente-form-field"><label htmlFor="recepcion-vendedor">Vendedor</label><input disabled={!editable || savingReception} id="recepcion-vendedor" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, vendedor: event.currentTarget.value }))} value={receptionDraft.vendedor} /></div>
-          <div className="cliente-form-field"><label htmlFor="recepcion-combustible">Tipo de combustible</label><input disabled={!editable || savingReception} id="recepcion-combustible" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, tipo_combustible: event.currentTarget.value }))} value={receptionDraft.tipo_combustible} /></div>
-          <div className="cliente-form-field"><label htmlFor="recepcion-nivel">Nivel de combustible <span className="field-hint-inline">0–100%</span></label><div className="hoja-percent-input"><input aria-invalid={Boolean(fuelError)} disabled={!editable || savingReception} id="recepcion-nivel" max="100" min="0" onChange={(event) => { setReceptionDraft((draft) => ({ ...draft, nivel_combustible_porcentaje: event.currentTarget.value })); setFuelError(""); }} step="1" type="number" value={receptionDraft.nivel_combustible_porcentaje} /><span>%</span></div>{fuelError && <small className="field-error">{fuelError}</small>}</div>
-          <div className="cliente-form-field hoja-wide"><label htmlFor="recepcion-condiciones">Condiciones de ingreso</label><textarea disabled={!editable || savingReception} id="recepcion-condiciones" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, condiciones_ingreso: event.currentTarget.value }))} rows={2} value={receptionDraft.condiciones_ingreso} /></div>
-          <div className="cliente-form-field"><label htmlFor="recepcion-persona">Persona que recibe</label><input disabled={!editable || savingReception} id="recepcion-persona" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, recibido_por: event.currentTarget.value }))} value={receptionDraft.recibido_por} /></div>
-          <div className="cliente-form-field hoja-wide"><label htmlFor="recepcion-observaciones">Observaciones de recepción</label><textarea disabled={!editable || savingReception} id="recepcion-observaciones" onChange={(event) => setReceptionDraft((draft) => ({ ...draft, observaciones: event.currentTarget.value }))} rows={2} value={receptionDraft.observaciones} /></div>
+          <div className="cliente-form-field"><label htmlFor="recepcion-agencia">Agencia</label><input disabled={!editable || savingReception} id="recepcion-agencia" onChange={(event) => updateReceptionField(event, "agencia")} value={receptionDraft.agencia} /></div>
+          <div className="cliente-form-field"><label htmlFor="recepcion-vendedor">Vendedor</label><input disabled={!editable || savingReception} id="recepcion-vendedor" onChange={(event) => updateReceptionField(event, "vendedor")} value={receptionDraft.vendedor} /></div>
+          <div className="cliente-form-field"><label htmlFor="recepcion-combustible">Tipo de combustible</label><input disabled={!editable || savingReception} id="recepcion-combustible" onChange={(event) => updateReceptionField(event, "tipo_combustible")} value={receptionDraft.tipo_combustible} /></div>
+          <div className="cliente-form-field"><label htmlFor="recepcion-nivel">Nivel de combustible <span className="field-hint-inline">0–100%</span></label><div className="hoja-percent-input"><input aria-invalid={Boolean(fuelError)} disabled={!editable || savingReception} id="recepcion-nivel" max="100" min="0" onChange={(event) => updateReceptionField(event, "nivel_combustible_porcentaje")} step="1" type="number" value={receptionDraft.nivel_combustible_porcentaje} /><span>%</span></div>{fuelError && <small className="field-error">{fuelError}</small>}</div>
+          <div className="cliente-form-field hoja-wide"><label htmlFor="recepcion-condiciones">Condiciones de ingreso</label><textarea disabled={!editable || savingReception} id="recepcion-condiciones" onChange={(event) => updateReceptionField(event, "condiciones_ingreso")} rows={2} value={receptionDraft.condiciones_ingreso} /></div>
+          <div className="cliente-form-field"><label htmlFor="recepcion-persona">Persona que recibe</label><input disabled={!editable || savingReception} id="recepcion-persona" onChange={(event) => updateReceptionField(event, "recibido_por")} value={receptionDraft.recibido_por} /></div>
+          <div className="cliente-form-field hoja-wide"><label htmlFor="recepcion-observaciones">Observaciones de recepción</label><textarea disabled={!editable || savingReception} id="recepcion-observaciones" onChange={(event) => updateReceptionField(event, "observaciones")} rows={2} value={receptionDraft.observaciones} /></div>
         </div>
         {receptionError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{receptionError}</p></div>}
         {editable && <div className="hoja-inline-actions"><button className="button-primary" disabled={savingReception} type="submit">{savingReception ? "Guardando recepción…" : "Guardar recepción"}</button></div>}

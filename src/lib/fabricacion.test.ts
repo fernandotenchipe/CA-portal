@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import {
-  PLATFORM_COMPONENTS, buildFabricationPrintDocument, canUseFabrication, completePlatformSpecifications, confirmFabrication, createFabricationOrder,
+  MAX_FABRICATION_EVIDENCE_BYTES, PLATFORM_COMPONENTS, buildFabricationPrintDocument, canUploadFabricationEvidence, canUseFabrication, completePlatformSpecifications, confirmFabrication, createFabricationOrder,
   fabricationErrorMessage, getFabricationList, getSheetServiceTypes, isFabricationVersion, logFabricationPrint,
-  sameFabricationDraft, saveFabricationDraft, updateSelectedId, updateServiceTypes, validatePlatformDraft, validateServiceSelection,
+  sameFabricationDraft, saveFabricationDraft, updateSelectedId, updateServiceTypes, validateFabricationEvidenceFile, validatePlatformDraft, validateServiceSelection,
 } from "./fabricacion.ts";
 import { ApiError } from "./api.ts";
 
@@ -64,6 +64,20 @@ describe("contrato de interfaz de fabricación", () => {
 
   it("rechaza imprimir si la respuesta de registro no contiene una versión confirmada", () => {
     assert.equal(isFabricationVersion({ version: { id: "x" } }), false);
+  });
+
+  it("habilita carga solo con permiso, archivo valido y orden abierta", () => {
+    const png = { name: "evidencia.png", type: "image/png", size: 1500 };
+    const allowed = { canEdit: true, closed: false, busy: false, pending: false, file: png };
+    assert.equal(validateFabricationEvidenceFile(png), null);
+    assert.equal(canUploadFabricationEvidence(allowed), true);
+    assert.equal(canUploadFabricationEvidence({ ...allowed, canEdit: false }), false);
+    assert.equal(canUploadFabricationEvidence({ ...allowed, closed: true }), false);
+    assert.equal(canUploadFabricationEvidence({ ...allowed, busy: true }), false);
+    assert.equal(canUploadFabricationEvidence({ ...allowed, pending: true }), false);
+    assert.equal(canUploadFabricationEvidence({ ...allowed, file: { name: "bad.svg", type: "image/svg+xml", size: 100 } }), false);
+    assert.equal(canUploadFabricationEvidence({ ...allowed, file: { name: "empty.png", type: "image/png", size: 0 } }), false);
+    assert.equal(canUploadFabricationEvidence({ ...allowed, file: { name: "large.png", type: "image/png", size: MAX_FABRICATION_EVIDENCE_BYTES + 1 } }), false);
   });
 
   it("conserva checked capturado cuando React ejecuta el actualizador después del evento", () => {
@@ -167,7 +181,46 @@ describe("contrato de interfaz de fabricación", () => {
     const list = await readFile("src/app/(portal)/fabricacion/fabrication-list.tsx", "utf8");
     assert.match(css, /\.fabrication-master-grid\s*\{[^}]*grid-template-columns/);
     assert.match(css, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.fabrication-master-grid/);
-    assert.match(detail, /Ver Orden de Fabricación/);
+    assert.match(detail, /Ver orden de fabricación/);
     assert.match(list, /No se encontraron órdenes/);
+  });
+
+  it("guarda clasificación antes de crear la Orden y permite reintentar solo la creación", async () => {
+    const detail = await readFile("src/app/(portal)/hojas-de-trabajo/[id]/hoja-detail.tsx", "utf8");
+    const flowStart = detail.indexOf("async function handleServiceAction()");
+    const flowEnd = detail.indexOf("async function confirmFinalize()", flowStart);
+    const flow = detail.slice(flowStart, flowEnd);
+    const savePosition = flow.indexOf("await replaceSheetServiceTypes(");
+    const createPosition = flow.indexOf("await createFabricationOrder(");
+    assert.ok(savePosition >= 0 && createPosition > savePosition, "la clasificación debe persistirse antes de crear la Orden");
+    assert.match(flow, /serviceActionGuard\.current/);
+    assert.match(flow, /classificationChanged && !retryCreationOnly/);
+    assert.match(flow, /setCreationRetryPending\(true\)/);
+    assert.match(flow, /La clasificación de servicios quedó guardada/);
+    assert.match(flow, /Reintenta para continuar únicamente con su creación/);
+    assert.match(detail, /retryCreationOnly \? "Reintentar creación de orden" : wantsManufacturing \? "Guardar y crear orden de fabricación" : "Guardar clasificación"/);
+    assert.match(detail, /disabled=\{Boolean\(documento\.orden_fabricacion\) && option\.value === "fabricacion_nueva"\}/);
+    assert.match(detail, /Ver orden de fabricación/);
+    assert.doesNotMatch(detail, /saveServiceClassification|createOrderFromSheet/);
+  });
+
+  it("presenta una zona accesible de carga con arrastre y mantiene las acciones privadas", async () => {
+    const css = await readFile("src/app/globals.css", "utf8");
+    const detail = await readFile("src/app/(portal)/fabricacion/[id]/order-detail.tsx", "utf8");
+    assert.match(detail, /className=\{`fabrication-dropzone/);
+    assert.match(detail, /onDrop=\{\(event\) => \{ event\.preventDefault\(\); selectEvidenceFile\(event\.dataTransfer\.files\?\.\[0\] \?\? null\); \}\}/);
+    assert.match(detail, /aria-label=\{file \? `Archivo seleccionado:/);
+    assert.match(detail, /Quitar archivo/);
+    assert.match(detail, /accept="image\/jpeg,image\/png,image\/webp,application\/pdf"/);
+    assert.match(detail, /Máximo 20 MiB/);
+    assert.match(detail, /Cargar archivo privado/);
+    assert.match(detail, /Descargar/);
+    assert.match(detail, /Dar de baja/);
+    assert.match(detail, /Incluir en versión/);
+    assert.doesNotMatch(detail, /Las descargas usan autorización temporal\. No se muestran rutas internas ni enlaces permanentes\./);
+    assert.match(detail, /downloadFabricationEvidence\(/);
+    assert.match(detail, /fileInputRef\.current\.value = ""/);
+    assert.match(css, /\.fabrication-dropzone:focus-visible/);
+    assert.match(css, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.fabrication-evidence-list\s*\{\s*grid-template-columns:\s*1fr/);
   });
 });

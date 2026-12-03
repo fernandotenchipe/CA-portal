@@ -1,4 +1,4 @@
-import type { CreateDocumentoPayload, DocumentoCorto, RecepcionHoja, RecepcionPayload, Trabajo, TrabajoPayload, Unidad, UpdateDocumentoPayload } from "./api";
+import type { CreateDocumentoPayload, DatosEntregaPayload, DocumentoCorto, RecepcionHoja, RecepcionPayload, Trabajo, TrabajoPayload, Unidad, UpdateDocumentoPayload } from "./api";
 
 export interface HojaDraft {
   folio_fisico: string;
@@ -26,6 +26,15 @@ export interface RecepcionDraft {
   recibido_por: string;
 }
 
+export interface HandoffDraft {
+  persona_entrega: string;
+  persona_recibe_vehiculo: string;
+  observaciones: string;
+}
+
+export type HandoffField = keyof HandoffDraft;
+export function updateReceptionDraft(draft: RecepcionDraft, field: keyof RecepcionDraft, value: string): RecepcionDraft { return { ...draft, [field]: value }; }
+
 export type HojaField = keyof HojaDraft;
 export type TrabajoField = keyof TrabajoDraft;
 export type FieldErrors<F extends string> = Partial<Record<F, string>>;
@@ -33,6 +42,14 @@ export type FieldErrors<F extends string> = Partial<Record<F, string>>;
 export const emptyHojaDraft = (): HojaDraft => ({ folio_fisico: "", cliente_id: "", unidad_id: "", observaciones: "", fecha_documento: "" });
 export const emptyTrabajoDraft = (): TrabajoDraft => ({ descripcion: "", cantidad: "", unidad_medida: "", precio_unitario: "", observaciones: "" });
 export const emptyRecepcionDraft = (): RecepcionDraft => ({ agencia: "", vendedor: "", tipo_combustible: "", nivel_combustible_porcentaje: "", condiciones_ingreso: "", observaciones: "", recibido_por: "" });
+export function updateHandoffDraft(draft: HandoffDraft, field: HandoffField, value: string): HandoffDraft { return { ...draft, [field]: value }; }
+export function toHandoffPayload(draft: HandoffDraft): DatosEntregaPayload | undefined {
+  const entrega: DatosEntregaPayload = {};
+  if (draft.persona_entrega.trim()) entrega.persona_entrega = { nombre: draft.persona_entrega.trim() };
+  if (draft.persona_recibe_vehiculo.trim()) entrega.persona_recibe_vehiculo = { nombre: draft.persona_recibe_vehiculo.trim() };
+  if (draft.observaciones.trim()) entrega.observaciones = draft.observaciones.trim();
+  return Object.keys(entrega).length ? entrega : undefined;
+}
 export function unitsForCliente(unidades: readonly Unidad[], clienteId: string): Unidad[] { return unidades.filter((unidad) => unidad.cliente_id === clienteId); }
 
 export function canUseHojas(permissions: readonly string[], roleCode: string, operation: "consultar" | "crear" | "editar"): boolean {
