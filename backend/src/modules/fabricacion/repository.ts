@@ -193,12 +193,15 @@ export class FabricacionRepository implements FabricacionModuleContract {
     if (!exists.rows.length) throw new HttpError(404, "No existe la Orden indicada.", "fabrication_order_not_found");
     const result = await this.pool().query<Record<string, unknown>>(`SELECT v.id,v.numero_version,v.version_esquema,v.especificaciones,
       v.revision_borrador,v.contexto_snapshot,v.creada_en,v.es_excepcional,
+      nullif(btrim(u.nombre),'') AS creada_por_nombre,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id',f.id,'categoria',f.categoria,'nombre_archivo',f.nombre_archivo,
         'tipo_contenido',f.tipo_contenido,'tamano_bytes',f.tamano_bytes,'sha256',f.sha256,'subida_en',f.subida_en)
         ORDER BY f.subida_en,f.id) FROM public.versiones_fabricacion_archivos vf
         JOIN public.ordenes_fabricacion_archivos f ON f.id=vf.archivo_id
         WHERE vf.version_fabricacion_id=v.id),'[]'::jsonb) AS archivos
-      FROM public.versiones_fabricacion v WHERE v.orden_fabricacion_id=$1::uuid ORDER BY v.numero_version DESC`, [orderId]);
+      FROM public.versiones_fabricacion v
+      LEFT JOIN public.usuarios u ON u.id=v.creada_por
+      WHERE v.orden_fabricacion_id=$1::uuid ORDER BY v.numero_version DESC`, [orderId]);
     return result.rows;
   }
 

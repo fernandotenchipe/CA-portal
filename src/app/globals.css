@@ -597,17 +597,47 @@ a { color: inherit; text-decoration: none; }
 .fabrication-version-list { list-style: none; margin: 0; padding: 0 18px 12px; }
 .fabrication-version-list li { border-bottom: 1px solid #edf0f2; }
 .fabrication-version-list li:last-child { border-bottom: 0; }
-.fabrication-version-toggle { align-items: center; background: transparent; border: 0; color: #607681; display: flex; font: inherit; justify-content: space-between; min-height: 54px; padding: 8px 2px; text-align: left; width: 100%; }
-.fabrication-version-toggle > span:first-child { display: grid; gap: 4px; }
-.fabrication-version-toggle strong { color: #314d5b; font-size: 12px; }
-.fabrication-version-toggle small, .fabrication-version-toggle > span:last-child { color: #83919a; font-size: 9px; }
-.fabrication-version-content { background: #f8fafb; border-radius: 8px; margin-bottom: 12px; padding: 12px; }
-.fabrication-version-content pre { background: white; border: 1px solid #e7edf0; border-radius: 6px; color: #455d69; font: 9px/1.55 ui-monospace, Consolas, monospace; max-height: 380px; overflow: auto; padding: 10px; white-space: pre-wrap; }
-.fabrication-snapshot-grid { display: grid; gap: 8px 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 9px; }
-.fabrication-snapshot-grid > div { display: grid; gap: 3px; }
-.fabrication-snapshot-grid b { color: #85939b; font-size: 8px; text-transform: capitalize; }
-.fabrication-snapshot-grid span, .fabrication-version-file { color: #536a75; font-size: 9px; overflow-wrap: anywhere; }
-.fabrication-version-file { display: inline-block; margin: 0 8px 5px 0; }
+.fabrication-version-list .fabrication-version-card { background: #fff; border: 1px solid #e4eaed; border-radius: 9px; margin: 9px 0; overflow: hidden; padding: 11px 12px; }
+.fabrication-version-list .fabrication-version-card.is-current { background: #f8fbfc; border-color: #bfd1d9; box-shadow: inset 3px 0 #3d829f; }
+.fabrication-version-card-heading { align-items: center; display: flex; flex-wrap: wrap; gap: 6px 14px; justify-content: space-between; }
+.fabrication-version-card-identity { align-items: center; display: flex; flex-wrap: wrap; gap: 5px 9px; }
+.fabrication-version-card-identity strong { color: #304d5b; font-size: 12px; }
+.fabrication-version-card-identity small, .fabrication-version-responsible { color: #7c8b93; font-size: 9px; }
+.fabrication-version-current-badge { background: #e3f0f4; border-radius: 999px; color: #286982; font-size: 8px; font-weight: 700; padding: 3px 7px; }
+.fabrication-version-priority-diff { align-items: center; background: #f6f9fa; border-radius: 7px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin-top: 9px; padding: 8px 9px; }
+.fabrication-version-priority-diff > div { display: grid; gap: 3px; }
+.fabrication-version-priority-diff strong { color: #405965; font-size: 10px; }
+.fabrication-version-priority-diff small { color: #829099; font-size: 8px; }
+.fabrication-version-spec-toggle { align-items: center; background: transparent; border: 0; color: #55717e; display: flex; font: inherit; font-size: 9px; font-weight: 650; justify-content: space-between; margin-top: 7px; padding: 7px 2px 2px; text-align: left; width: 100%; }
+.fabrication-version-spec-toggle span { color: #77909b; font-size: 14px; }
+.fabrication-history-specs { border-top: 1px solid #e5ebee; display: grid; gap: 7px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 7px; padding-top: 9px; }
+.fabrication-history-spec-group { background: #fbfcfd; border: 1px solid #edf1f3; border-radius: 7px; min-width: 0; padding: 8px 9px; }
+.fabrication-history-spec-group h3 { border-bottom: 1px solid #e8edef; color: #49636f; font-size: 9px; margin: 0 0 6px; padding-bottom: 4px; }
+.fabrication-history-spec-group dl { display: grid; gap: 5px 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
+.fabrication-history-spec-group dl > div { display: grid; gap: 2px; min-width: 0; }
+.fabrication-history-spec-group dt { color: #87949b; font-size: 8px; }
+.fabrication-history-spec-group dd { color: #405862; font-size: 9px; margin: 0; overflow-wrap: anywhere; }
+.fabrication-history-spec-group:last-child, .fabrication-history-spec-group:nth-last-child(2), .fabrication-history-spec-group:nth-last-child(3) { grid-column: 1 / -1; }
+.fabrication-history-spec-group .fabrication-history-note { color: #536a75; font-size: 9px; line-height: 1.5; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.fabrication-history-files { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.fabrication-history-files li { align-items: center; border: 0; color: #536a75; display: flex; flex-wrap: wrap; font-size: 9px; gap: 5px 9px; justify-content: space-between; padding: 2px 0; }
+.fabrication-history-files small { color: #87949b; font-size: 8px; }
+.fabrication-version-diff-body { border-top: 1px solid #e4eaed; margin-top: 8px; padding-top: 8px; }
+.fabrication-version-diff-list { display: grid; gap: 6px; }
+.fabrication-version-change { align-items: center; background: #fff; border: 1px solid #e6ebee; border-left-width: 3px; border-radius: 7px; display: grid; gap: 8px 12px; grid-template-columns: minmax(130px, 1.2fr) minmax(100px, 1fr) minmax(100px, 1fr); padding: 8px 10px; }
+.fabrication-version-change.is-added { background: #f5faf6; border-color: #d3e7d8; border-left-color: #42936a; }
+.fabrication-version-change.is-removed { background: #fff7f6; border-color: #f0d9d5; border-left-color: #c56559; }
+.fabrication-version-change.is-modified { background: #fffbf2; border-color: #efe4c8; border-left-color: #c69a38; }
+.fabrication-version-change-title { align-items: center; display: flex; flex-wrap: wrap; gap: 5px 7px; }
+.fabrication-version-change-title strong { color: #344e5b; font-size: 10px; }
+.fabrication-version-change-title small { color: #87949b; font-size: 8px; }
+.fabrication-version-change-badge { border-radius: 999px; font-size: 8px; font-weight: 700; padding: 3px 6px; }
+.is-added .fabrication-version-change-badge { background: #e1f1e5; color: #34734f; }
+.is-removed .fabrication-version-change-badge { background: #f8e5e2; color: #a64f45; }
+.is-modified .fabrication-version-change-badge { background: #f7edcf; color: #8d6c1d; }
+.fabrication-version-change-value { display: grid; gap: 3px; min-width: 0; }
+.fabrication-version-change-value small { color: #87949b; font-size: 8px; }
+.fabrication-version-change-value span { color: #435964; font-size: 9px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .fabrication-lifecycle-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 9px; justify-content: flex-end; margin: 14px 0 22px; }
 .fabrication-cancel-form { align-items: end; background: #fff; border: 1px solid #eadbd5; border-radius: 9px; display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 9px; padding: 12px; }
 .fabrication-cancel-form .fabrication-field { flex: 1 1 100%; }
@@ -668,6 +698,8 @@ a { color: inherit; text-decoration: none; }
   .fabrication-toolbar .search-field { max-width: none; }
   .fabrication-refresh { margin-left: 0; }
   .fabrication-evidence-list { grid-template-columns: 1fr; }
+  .fabrication-history-specs { grid-template-columns: 1fr; }
+  .fabrication-history-spec-group:last-child, .fabrication-history-spec-group:nth-last-child(2), .fabrication-history-spec-group:nth-last-child(3) { grid-column: auto; }
   .fabrication-file-row { align-items: flex-start; }
   .fabrication-file-info { flex-basis: calc(100% - 48px); }
   .fabrication-file-row .table-actions { flex-basis: 100%; justify-content: flex-end; }
@@ -683,8 +715,10 @@ a { color: inherit; text-decoration: none; }
 .fabrication-upload-row { padding-left: 12px; padding-right: 12px; }
 .fabrication-dropzone { padding: 12px; }
   .fabrication-panel-heading, .fabrication-spec-grid { padding-left: 12px; padding-right: 12px; }
-  .fabrication-version-toggle { align-items: flex-start; flex-direction: column; gap: 6px; }
-  .fabrication-snapshot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fabrication-history-specs { grid-template-columns: 1fr; }
+  .fabrication-history-spec-group:last-child, .fabrication-history-spec-group:nth-last-child(2), .fabrication-history-spec-group:nth-last-child(3) { grid-column: auto; }
+  .fabrication-version-change { grid-template-columns: 1fr 1fr; }
+  .fabrication-version-change-title, .fabrication-version-change-meta { grid-column: 1 / -1; }
   .fabrication-linked-order .button-secondary { width: 100%; justify-content: center; }
 }
 .storage-smoke-page { display: grid; gap: 16px; }

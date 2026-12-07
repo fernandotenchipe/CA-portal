@@ -60,4 +60,29 @@ describe("FabricacionRepository actor transactions and RPC usage", () => {
     assert.ok(fake.calls.some(([query]) => query === "ROLLBACK"));
     assert.ok(!fake.calls.some(([query]) => query === "COMMIT"));
   });
+
+  it("returns the current confirmer name for each version, including inactive and missing profiles, without exposing actor ids", async () => {
+    const rows = [
+      { id: "version-3", numero_version: 3, creada_por_nombre: "Ana Taller", archivos: [] },
+      { id: "version-2", numero_version: 2, creada_por_nombre: "Luis Usuario Inactivo", archivos: [] },
+      { id: "version-1", numero_version: 1, creada_por_nombre: null, archivos: [] },
+    ];
+    const fake = fakePool((sql) => {
+      if (sql.startsWith("SELECT 1 FROM public.ordenes_fabricacion")) return { rows: [{ id: orderId }] };
+      if (sql.startsWith("SELECT v.id")) return { rows };
+      throw new Error(`Unexpected query in isolated mock: ${sql}`);
+    });
+    const repo = new FabricacionRepository(fake.pool);
+    const result = await repo.listVersions(orderId);
+    const query = fake.calls.find(([sql]) => sql.startsWith("SELECT v.id"))?.[0] ?? "";
+    const selectClause = query.split(" FROM ")[0] ?? "";
+    assert.match(query, /LEFT JOIN public\.usuarios u ON u\.id=v\.creada_por/u);
+    assert.match(query, /nullif\(btrim\(u\.nombre\),''\)/u);
+    assert.doesNotMatch(selectClause, /v\.creada_por(?:,|\s|$)|u\.id|u\.correo|u\.email/u);
+    assert.doesNotMatch(query, /u\.activo|u\.correo|u\.email|SELECT\s+u\.id/u);
+    assert.deepEqual(result.map((version) => [version.numero_version, version.creada_por_nombre]), [
+      [3, "Ana Taller"], [2, "Luis Usuario Inactivo"], [1, null],
+    ]);
+    assert.ok(result.every((version) => !Object.hasOwn(version, "creada_por") && !Object.hasOwn(version, "creada_por_id")));
+  });
 });

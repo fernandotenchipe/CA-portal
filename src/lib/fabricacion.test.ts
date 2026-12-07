@@ -3,10 +3,20 @@ import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import {
   MAX_FABRICATION_EVIDENCE_BYTES, PLATFORM_COMPONENTS, buildFabricationPrintDocument, canUploadFabricationEvidence, canUseFabrication, completePlatformSpecifications, confirmFabrication, createFabricationOrder,
-  fabricationErrorMessage, getFabricationList, getSheetServiceTypes, isFabricationVersion, logFabricationPrint,
+  fabricationErrorMessage, getFabricationList, getFabricationVersions, getSheetServiceTypes, isFabricationVersion, logFabricationPrint,
   sameFabricationDraft, saveFabricationDraft, updateSelectedId, updateServiceTypes, validateFabricationEvidenceFile, validatePlatformDraft, validateServiceSelection,
+  type FabricationVersion,
 } from "./fabricacion.ts";
 import { ApiError } from "./api.ts";
+import { buildConfirmedFabricationVersionDiffs, compareConfirmedFabricationVersions } from "./fabricacion-version-diff.ts";
+
+function confirmedVersion(numero_version: number, especificaciones: FabricationVersion["especificaciones"], archivos: FabricationVersion["archivos"] = []): FabricationVersion {
+  return {
+    id: `internal-${numero_version}`, numero_version, version_esquema: 1, revision_borrador: numero_version,
+    contexto_snapshot: {}, creada_en: `2026-12-0${numero_version}T12:00:00.000Z`, es_excepcional: false,
+    especificaciones, archivos,
+  };
+}
 
 describe("contrato de interfaz de fabricación", () => {
   it("usa exclusivamente los componentes definidos para plataformas", () => {
@@ -31,35 +41,139 @@ describe("contrato de interfaz de fabricación", () => {
     const longNotes = "Detalle de taller. ".repeat(120);
     const version = {
       id: "version-id-private", numero_version: 2, version_esquema: 1, revision_borrador: 5,
-      creada_en: "2026-12-03T10:30:00.000Z", es_excepcional: false, archivos: [],
+      creada_en: "2026-12-03T10:30:00.000Z", es_excepcional: false,
+      archivos: [{ id: "attachment-id-private", categoria: "plano" as const, nombre_archivo: "plano-confidencial.pdf", tipo_contenido: "application/pdf", tamano_bytes: 100, sha256: "synthetic", descripcion: null, subida_en: "2026-12-03T10:00:00.000Z", eliminada_en: null }],
       contexto_snapshot: {
         orden_id: "order-id-private", folio_fabricacion: "0003",
         hoja_trabajo: { id: "sheet-id-private", folio: "HC-52" },
-        cliente: { id: "client-id-private", nombre: "Cliente del snapshot", razon_social: "Razón del snapshot" },
-        camion: { id: "truck-id-private", numero_serie: "SERIE-SNAPSHOT", marca: "Marca snapshot", modelo: "Modelo snapshot" },
+        cliente: { id: "client-id-private", nombre: "PERSONA-PRIVADA", razon_social: "EMPRESA-PRIVADA", telefono: "555-0101", correo: "privado@example.test", domicilio: "DOMICILIO-PRIVADO" },
+        camion: { id: "truck-id-private", numero_serie: "SERIE-SNAPSHOT", tipo: "TIPO-TECNICO-INTERNO", marca: "Marca snapshot", modelo: "Modelo snapshot", anio: 2026, placas: "PLACAS-PRIVADAS", color: "COLOR-PRIVADO", chasis: "CHASIS-PRIVADO" },
       },
       especificaciones: {
         tipo_carroceria: "plataforma" as const,
         dimensiones: { largo_pies: 20, ancho_pies: 8, alto_metros: 2.4 },
         componentes: { banderolas: "incluido" as const, sirena_reversa: "pendiente" as const, focos_laterales: { estado: "incluido" as const, cantidad: 4 } },
-        observaciones: longNotes, especificaciones_especiales: "Solo versión 2",
+        observaciones: longNotes, especificaciones_especiales: "Solo versión 2", precio_cotizado: 987654,
       },
     };
     const document = buildFabricationPrintDocument(version);
     assert.equal(document.folio, "#0003");
     assert.equal(document.folioHoja, "HC-52");
-    assert.equal(document.cliente, "Cliente del snapshot");
+    assert.equal(document.tipoCarroceria, "Plataforma");
     assert.equal(document.camion.find((item) => item.label === "Número de serie")?.value, "SERIE-SNAPSHOT");
+    assert.deepEqual(document.camion.map((item) => item.label), ["Número de serie", "Marca", "Modelo", "Año"]);
     assert.deepEqual(document.componentes.map((item) => item.label), ["Focos laterales", "Banderolas"]);
     assert.equal(document.componentes[0]?.quantity, 4);
     assert.equal(document.observaciones, longNotes);
-    assert.equal(JSON.stringify(document).includes("private"), false);
-    assert.equal(JSON.stringify(document).includes("pendiente"), false);
+    const renderedDocumentData = JSON.stringify(document);
+    for (const excluded of ["PERSONA-PRIVADA", "EMPRESA-PRIVADA", "555-0101", "privado@example.test", "DOMICILIO-PRIVADO", "PLACAS-PRIVADAS", "COLOR-PRIVADO", "CHASIS-PRIVADO", "TIPO-TECNICO-INTERNO", "plano-confidencial.pdf", "987654", "client-id-private", "truck-id-private", "order-id-private", "version-id-private"]) {
+      assert.equal(renderedDocumentData.includes(excluded), false, `el documento no debe incluir ${excluded}`);
+    }
+    assert.equal(renderedDocumentData.includes("pendiente"), false);
     for (const count of [0, 1, 15, PLATFORM_COMPONENTS.length]) {
       const selected = Object.fromEntries(PLATFORM_COMPONENTS.slice(0, count).map((item) => [item.key, "incluido" as const]));
       const variant = buildFabricationPrintDocument({ ...version, especificaciones: { ...version.especificaciones, componentes: selected } });
       assert.equal(variant.componentes.length, count);
     }
+  });
+
+  it("conserva texto libre de observaciones sin filtrarlo automáticamente", () => {
+    const observation = "Instrucción de taller. Teléfono de contacto: 555-0102";
+    const document = buildFabricationPrintDocument({
+      id: "version-2", numero_version: 1, version_esquema: 1, revision_borrador: 1,
+      creada_en: "2026-12-03T10:30:00.000Z", es_excepcional: false, archivos: [],
+      contexto_snapshot: { folio_fabricacion: "0004", hoja_trabajo: { folio: "HC-53" }, camion: {} },
+      especificaciones: { tipo_carroceria: "plataforma", observaciones: observation },
+    });
+    assert.equal(document.observaciones, observation);
+  });
+
+  it("mantiene datos del cliente en el portal y los excluye de la vista imprimible", async () => {
+    const printView = await readFile("src/components/fabrication-print-view.tsx", "utf8");
+    const orderDetail = await readFile("src/app/(portal)/fabricacion/[id]/order-detail.tsx", "utf8");
+    assert.doesNotMatch(printView, /document\.(cliente|razonSocial)|contexto_snapshot\.cliente|version\.archivos/);
+    assert.doesNotMatch(printView, /La solicitud de impresión quedó registrada/);
+    assert.match(orderDetail, /page-eyebrow">Cliente/);
+    assert.match(orderDetail, /order\.cliente\?\.nombre/);
+  });
+
+  it("marca V1 como versión inicial sin cambios anteriores", () => {
+    const initial = confirmedVersion(1, { tipo_carroceria: "plataforma", dimensiones: { largo_pies: 20, ancho_pies: 8, alto_metros: 2.4 } });
+    assert.deepEqual(compareConfirmedFabricationVersions(null, initial), {
+      isInitial: true, previousVersion: null, currentVersion: 1, confirmedAt: initial.creada_en, responsible: null, changes: [],
+    });
+  });
+
+  it("no etiqueta versiones posteriores como V1 cuando falta un snapshot anterior", () => {
+    const result = compareConfirmedFabricationVersions(null, confirmedVersion(3, { observaciones: "Solo snapshot disponible" }));
+    assert.equal(result.isInitial, false);
+    assert.equal(result.previousVersion, null);
+    assert.deepEqual(result.changes, []);
+  });
+
+  it("ignora orden de propiedades y no muta snapshots cuando las versiones son idénticas", () => {
+    const first = confirmedVersion(1, { dimensiones: { largo_pies: 20, ancho_pies: 8 }, componentes: { banderolas: "incluido", sirena_reversa: "pendiente" } });
+    const second = confirmedVersion(2, { componentes: { sirena_reversa: "pendiente", banderolas: "incluido" }, dimensiones: { ancho_pies: 8, largo_pies: 20 } });
+    const before = structuredClone([first, second]);
+    const diff = compareConfirmedFabricationVersions(first, second);
+    assert.equal(diff.changes.length, 0);
+    assert.deepEqual([first, second], before);
+  });
+
+  it("identifica componentes agregados, retirados y estados pendiente/incluido/no aplica", () => {
+    const previous = confirmedVersion(1, { componentes: { banderolas: "incluido", sirena_reversa: "incluido", loderas: "no_aplica" } });
+    const current = confirmedVersion(2, { componentes: { sirena_reversa: "no_aplica", loderas: "incluido", luces_led: "pendiente" } });
+    const diff = compareConfirmedFabricationVersions(previous, current);
+    assert.deepEqual(diff.changes.map(({ label, kind }) => [label, kind]), [
+      ["LED", "modified"], ["Banderolas", "removed"], ["Sirena de reversa", "removed"], ["Loderas", "added"],
+    ]);
+    assert.match(diff.changes.find((item) => item.label === "LED")?.currentValue ?? "", /Pendiente/);
+    assert.match(diff.changes.find((item) => item.label === "Loderas")?.previousValue ?? "", /No aplica/);
+  });
+
+  it("detecta dimensiones opcionales, cantidades, observaciones y especificaciones especiales", () => {
+    const previous = confirmedVersion(1, {
+      dimensiones: { largo_pies: 20, ancho_pies: 8 },
+      componentes: { focos_laterales: { estado: "incluido", cantidad: 4 } },
+      observaciones: "Antes", especificaciones_especiales: null,
+    });
+    const current = confirmedVersion(2, {
+      dimensiones: { largo_pies: 22, alto_metros: 2.4 },
+      componentes: { focos_laterales: { estado: "incluido", cantidad: 6 } },
+      observaciones: "Después", especificaciones_especiales: "Refuerzo indicado",
+    });
+    const diff = compareConfirmedFabricationVersions(previous, current);
+    assert.deepEqual(diff.changes.map(({ label, kind }) => [label, kind]), [
+      ["Largo exterior", "modified"], ["Ancho exterior", "removed"], ["Alto exterior", "added"],
+      ["Focos laterales", "modified"], ["Observaciones", "modified"], ["Especificaciones especiales", "added"],
+    ]);
+    assert.match(diff.changes.find((item) => item.label === "Focos laterales")?.previousValue ?? "", /Cantidad: 4/);
+    assert.match(diff.changes.find((item) => item.label === "Focos laterales")?.currentValue ?? "", /Cantidad: 6/);
+  });
+
+  it("compara archivos de la versión usando su identidad interna sin mostrar UUID", () => {
+    const file = (id: string, nombre_archivo: string) => ({ id, categoria: "plano" as const, nombre_archivo, tipo_contenido: "application/pdf", tamano_bytes: 10, sha256: "hash", descripcion: null, subida_en: "2026-12-01T10:00:00.000Z", eliminada_en: null });
+    const previous = confirmedVersion(1, {}, [file("internal-file-old", "plano-anterior.pdf")]);
+    const current = confirmedVersion(2, {}, [file("internal-file-new", "plano-vigente.pdf")]);
+    const changes = compareConfirmedFabricationVersions(previous, current).changes;
+    assert.deepEqual(changes.map(({ label, kind, previousValue, currentValue }) => [label, kind, previousValue, currentValue]), [
+      ["plano-anterior.pdf · Plano", "removed", "Incluido", "Retirado"],
+      ["plano-vigente.pdf · Plano", "added", "No incluido", "Incluido"],
+    ]);
+    assert.equal(changes.some(({ label, previousValue, currentValue }) => [label, previousValue, currentValue].some((value) => value.includes("internal-file"))), false);
+  });
+
+  it("usa la confirmada inmediatamente anterior y conserva el historial recibido", () => {
+    const history = [
+      confirmedVersion(3, { dimensiones: { largo_pies: 24 } }),
+      confirmedVersion(1, { dimensiones: { largo_pies: 20 } }),
+      confirmedVersion(2, { dimensiones: { largo_pies: 22 } }),
+    ];
+    const before = structuredClone(history);
+    const diffs = buildConfirmedFabricationVersionDiffs(history);
+    assert.deepEqual(diffs.map(({ currentVersion, previousVersion }) => [currentVersion, previousVersion]), [[1, null], [2, 1], [3, 2]]);
+    assert.deepEqual(history, before);
+    assert.deepEqual(diffs[2]?.changes[0] && [diffs[2].changes[0].previousValue, diffs[2].changes[0].currentValue], ["22 pies", "24 pies"]);
   });
 
   it("rechaza imprimir si la respuesta de registro no contiene una versión confirmada", () => {
@@ -142,6 +256,20 @@ describe("contrato de interfaz de fabricación", () => {
     }
   });
 
+  it("acepta versiones con nombre de responsable y respuestas antiguas sin ese campo", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({ data: [
+      { id: "v2", numero_version: 2, version_esquema: 1, revision_borrador: 2, contexto_snapshot: {}, creada_en: "2026-12-02T12:00:00.000Z", es_excepcional: false, archivos: [], especificaciones: {}, creada_por_nombre: "Ana Taller" },
+      { id: "v1", numero_version: 1, version_esquema: 1, revision_borrador: 1, contexto_snapshot: {}, creada_en: "2026-12-01T12:00:00.000Z", es_excepcional: false, archivos: [], especificaciones: {} },
+    ] }), { status: 200 });
+    try {
+      const versions = await getFabricationVersions({ accessToken: "opaque-session", orderId: "order-1" });
+      assert.equal(versions[0]?.creada_por_nombre, "Ana Taller");
+      assert.equal(versions[1]?.creada_por_nombre, undefined);
+      assert.ok(versions.every((version) => !Object.hasOwn(version, "creada_por") && !Object.hasOwn(version, "creada_por_id")));
+    } finally { globalThis.fetch = originalFetch; }
+  });
+
   it("crea la Orden, guarda borrador por revisión, confirma adjuntos y registra impresión", async () => {
     const originalFetch = globalThis.fetch;
     const calls: Array<{ url: string; method: string; body?: unknown; authorization: string | null }> = [];
@@ -179,10 +307,27 @@ describe("contrato de interfaz de fabricación", () => {
     const css = await readFile("src/app/globals.css", "utf8");
     const detail = await readFile("src/app/(portal)/hojas-de-trabajo/[id]/hoja-detail.tsx", "utf8");
     const list = await readFile("src/app/(portal)/fabricacion/fabrication-list.tsx", "utf8");
+    const fabricationDetail = await readFile("src/app/(portal)/fabricacion/[id]/order-detail.tsx", "utf8");
     assert.match(css, /\.fabrication-master-grid\s*\{[^}]*grid-template-columns/);
     assert.match(css, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.fabrication-master-grid/);
+    assert.match(css, /\.fabrication-version-change\.is-added/);
+    assert.match(css, /\.fabrication-version-change\.is-removed/);
+    assert.match(css, /\.fabrication-version-change\.is-modified/);
     assert.match(detail, /Ver orden de fabricación/);
     assert.match(list, /No se encontraron órdenes/);
+    assert.match(fabricationDetail, /Comparar con V\$\{diff\.previousVersion\}/);
+    assert.match(fabricationDetail, /Esta es la primera versión confirmada/);
+    assert.match(fabricationDetail, /version\.creada_por_nombre\?\.trim\(\) \|\| "Usuario responsable no disponible"/);
+    assert.doesNotMatch(fabricationDetail, /version\.creada_por\b|version\.creada_por_id/);
+    assert.match(fabricationDetail, /className="fabrication-version-current-badge">Vigente/);
+    assert.match(fabricationDetail, /HistoricalVersionSpecifications/);
+    assert.doesNotMatch(fabricationDetail, /JSON\.stringify\(version\.especificaciones/);
+    assert.doesNotMatch(fabricationDetail, /\[object Object\]/i);
+    assert.doesNotMatch(fabricationDetail, /fabrication-version-change-meta/);
+    assert.match(fabricationDetail, /Identificación del camión/);
+    assert.match(fabricationDetail, /"Tipo de puertas", "Puertas"/);
+    assert.match(fabricationDetail, /groupNames\.get\(group\) \?\? group/);
+    assert.match(fabricationDetail, /Archivos vinculados/);
   });
 
   it("guarda clasificación antes de crear la Orden y permite reintentar solo la creación", async () => {

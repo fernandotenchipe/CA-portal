@@ -97,6 +97,23 @@ describe("fabrication API", () => {
     });
   });
 
+  it("returns the optional confirmer name on the versions route without actor identifiers", async () => {
+    const history = [
+      { id: "version-2", numero_version: 2, creada_por_nombre: "Ana Taller" },
+      { id: "version-1", numero_version: 1, creada_por_nombre: null },
+    ];
+    current = dependencies({ async listVersions() { return history; } });
+    await withServer(current.app, async (url) => {
+      const response = await request(url, `/api/ordenes-fabricacion/${orderId}/versiones`);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(body.data.map((version) => [version.numero_version, version.creada_por_nombre]), [
+        [2, "Ana Taller"], [1, null],
+      ]);
+      assert.doesNotMatch(JSON.stringify(body), /"creada_por"\s*:|creada_por_id|usuario_id|@example|@/u);
+    });
+  });
+
   it("routes confirmation, lifecycle, evidence and print with separate permissions", async () => {
     current = dependencies();
     await withServer(current.app, async (url) => {

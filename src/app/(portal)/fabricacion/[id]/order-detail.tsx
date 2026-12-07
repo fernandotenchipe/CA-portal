@@ -8,6 +8,7 @@ import { Icon } from "@/components/icon";
 import { FabricationPrintView } from "@/components/fabrication-print-view";
 import { usePortalAuth } from "@/components/portal-auth";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
+import { buildConfirmedFabricationVersionDiffs } from "@/lib/fabricacion-version-diff";
 import {
   PLATFORM_COMPONENTS, canUploadFabricationEvidence, canUseFabrication, cancelFabrication, completePlatformSpecifications, confirmFabrication,
   confirmFabricationEvidence, deleteFabricationEvidence, downloadFabricationEvidence, fabricationErrorMessage,
@@ -86,6 +87,59 @@ function dateLabel(value: string | null | undefined) {
   return value ? new Intl.DateTimeFormat("es-MX", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";
 }
 
+function snapshotRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function historicalText(value: unknown): string {
+  if (typeof value === "string" && value.trim()) return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "Sin capturar";
+}
+
+function historicalNote(value: unknown): string {
+  return typeof value === "string" && value.trim() ? value.trim() : "Sin capturar";
+}
+
+function historicalComponentValue(value: unknown): { state: string; quantity: string | null } {
+  if (typeof value === "string") {
+    return { state: value === "incluido" ? "Incluido" : value === "no_aplica" ? "No aplica" : value === "pendiente" ? "Pendiente" : "Sin capturar", quantity: null };
+  }
+  const item = snapshotRecord(value);
+  const state = typeof item.estado === "string" ? item.estado : null;
+  return {
+    state: state === "incluido" ? "Incluido" : state === "no_aplica" ? "No aplica" : state === "pendiente" ? "Pendiente" : "Sin capturar",
+    quantity: typeof item.cantidad === "number" ? `Cantidad: ${item.cantidad}` : null,
+  };
+}
+
+function historicalFileCategory(category: string) {
+  return category === "fotografia" ? "Fotografía" : category === "plano" ? "Plano" : "Documento técnico";
+}
+
+function HistoricalVersionSpecifications({ version }: { version: FabricationVersion }) {
+  const specifications = version.especificaciones ?? {};
+  const truck = snapshotRecord(version.contexto_snapshot?.camion);
+  const groupNames = new Map([ ["Tipo de puertas", "Puertas"] ]);
+  const grouped = new Map<string, typeof PLATFORM_COMPONENTS>();
+  for (const component of PLATFORM_COMPONENTS) grouped.set(component.group, [...(grouped.get(component.group) ?? []), component]);
+  const truckFields = [
+    ["Número de serie", truck.numero_serie], ["Marca", truck.marca], ["Modelo", truck.modelo], ["Año", truck.anio],
+  ] as const;
+
+  return <div className="fabrication-history-specs">
+    <section className="fabrication-history-spec-group"><h3>Identificación del camión</h3><dl>{truckFields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{historicalText(value)}</dd></div>)}<div><dt>Tipo de carrocería</dt><dd>{specifications.tipo_carroceria === "plataforma" ? "Plataforma" : historicalText(specifications.tipo_carroceria)}</dd></div></dl></section>
+    <section className="fabrication-history-spec-group"><h3>Dimensiones</h3><dl>{dimensionFields.map((field) => { const dimension = specifications.dimensiones?.[field.key]; const value = typeof dimension === "number" && Number.isFinite(dimension) ? `${dimension} ${field.unit}` : "Sin capturar"; return <div key={field.key}><dt>{field.label}</dt><dd>{value}</dd></div>; })}</dl></section>
+    {[...grouped].map(([group, components]) => <section className="fabrication-history-spec-group" key={group}><h3>{groupNames.get(group) ?? group}</h3><dl>{components.map((component) => {
+      const value = historicalComponentValue(specifications.componentes?.[component.key]);
+      return <div key={component.key}><dt>{component.label}</dt><dd>{value.state}{value.quantity ? ` · ${value.quantity}` : ""}</dd></div>;
+    })}</dl></section>)}
+    <section className="fabrication-history-spec-group"><h3>Observaciones</h3><p className="fabrication-history-note">{historicalNote(specifications.observaciones)}</p></section>
+    <section className="fabrication-history-spec-group"><h3>Especificaciones especiales</h3><p className="fabrication-history-note">{historicalNote(specifications.especificaciones_especiales)}</p></section>
+    <section className="fabrication-history-spec-group"><h3>Archivos vinculados</h3>{version.archivos.length ? <ul className="fabrication-history-files">{version.archivos.map((file) => <li key={file.id}><span>{historicalText(file.nombre_archivo)}</span><small>{historicalFileCategory(file.categoria)}</small></li>)}</ul> : <p className="fabrication-history-note">Sin archivos vinculados a esta versión.</p>}</section>
+  </div>;
+}
+
 function formatBytes(value: number | null) {
   if (value === null) return "Tamaño no disponible";
   if (value < 1024) return value + " bytes";
@@ -135,6 +189,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
   const [notice, setNotice] = useState("");
   const [conflict, setConflict] = useState(false);
   const [versionOpen, setVersionOpen] = useState<string | null>(null);
+  const [versionDiffOpen, setVersionDiffOpen] = useState<number | null>(null);
   const [printVersion, setPrintVersion] = useState<FabricationVersion | null>(null);
   const [printPending, setPrintPending] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -199,6 +254,8 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
 
   const savedSpecs = order?.especificaciones_borrador ?? {};
   const formSpecs = useMemo(() => specsFromForm(form), [form]);
+  const versionDiffs = useMemo(() => buildConfirmedFabricationVersionDiffs(versions), [versions]);
+  const latestVersionNumber = order?.ultima_version_detalle?.numero_version ?? Math.max(0, ...versions.map((version) => version.numero_version));
   const dirty = Boolean(order) && !sameFabricationDraft(formSpecs, savedSpecs);
   const closed = Boolean(order && (order.estado !== "en_construccion" || order.cancelado_en));
   const formErrors = validatePlatformDraft(formSpecs);
@@ -440,10 +497,33 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
 
     <section className="panel fabrication-history-panel">
       <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Historial inmutable</p><h2>Versiones confirmadas</h2><p>Guardar borradores no crea una versión. La primera confirmación válida es V1.</p></div><span className="status-pill">{versions.length} {versions.length === 1 ? "versión" : "versiones"}</span></div>
-      {!versions.length ? <p className="fabrication-empty-inline">Aún no se ha confirmado una versión.</p> : <ol className="fabrication-version-list">{versions.map((version) => <li key={version.id}>
-        <button aria-expanded={versionOpen === version.id} className="fabrication-version-toggle" onClick={() => setVersionOpen((current) => current === version.id ? null : version.id)} type="button"><span><strong>V{version.numero_version}</strong><small>Confirmada {dateLabel(version.creada_en)} · revisión {version.revision_borrador}</small></span><span>{version.archivos.length} archivos · {versionOpen === version.id ? "Ocultar" : "Ver especificación"}</span></button>
-        {versionOpen === version.id && <div className="fabrication-version-content"><div className="fabrication-snapshot-grid">{Object.entries(version.contexto_snapshot ?? {}).map(([key, value]) => <div key={key}><b>{key.replaceAll("_", " ")}</b><span>{String(value ?? "—")}</span></div>)}</div><pre>{JSON.stringify(version.especificaciones, null, 2)}</pre>{version.archivos.map((item) => <span className="fabrication-version-file" key={item.id}>{item.nombre_archivo}</span>)}</div>}
-      </li>)}</ol>}
+      {!versions.length ? <p className="fabrication-empty-inline">Aún no se ha confirmado una versión.</p> : <ol className="fabrication-version-list">{versions.map((version) => {
+        const diff = versionDiffs.find((item) => item.currentVersion === version.numero_version);
+        const diffOpen = versionDiffOpen === version.numero_version;
+        const specsOpen = versionOpen === version.id;
+        const isCurrentVersion = version.numero_version === latestVersionNumber;
+        const changeSummary = !diff ? "Comparación no disponible" : diff.isInitial ? "Versión inicial · sin modificaciones anteriores" : diff.previousVersion === null ? "Comparación no disponible" : diff.changes.length ? `${diff.changes.length} ${diff.changes.length === 1 ? "modificación" : "modificaciones"} respecto a V${diff.previousVersion}` : `Sin cambios respecto a V${diff.previousVersion}`;
+        return <li className={`fabrication-version-card${isCurrentVersion ? " is-current" : ""}`} key={version.id}>
+          <div className="fabrication-version-card-heading">
+            <div className="fabrication-version-card-identity"><strong>Versión V{version.numero_version}</strong>{isCurrentVersion && <span className="fabrication-version-current-badge">Vigente</span>}<small>Confirmada {dateLabel(version.creada_en)}</small></div>
+            <span className="fabrication-version-responsible">Confirmada por: {version.creada_por_nombre?.trim() || "Usuario responsable no disponible"}</span>
+          </div>
+          <div className="fabrication-version-priority-diff">
+            <div><strong>{changeSummary}</strong>{diff?.isInitial && <small>Esta es la primera versión confirmada.</small>}</div>
+            {diff && diff.previousVersion !== null && <button aria-expanded={diffOpen} className="button-secondary row-edit-button" onClick={() => setVersionDiffOpen((current) => current === version.numero_version ? null : version.numero_version)} type="button">{diffOpen ? "Ocultar cambios" : `Comparar con V${diff.previousVersion}`}</button>}
+          </div>
+          {!diff?.isInitial && diff?.previousVersion === null && <p className="fabrication-empty-inline">No hay una versión confirmada anterior disponible. No se usan borradores como referencia.</p>}
+          {diffOpen && diff && <div aria-label={`Cambios de V${diff.currentVersion} frente a V${diff.previousVersion}`} className="fabrication-version-diff-body">
+            {!diff.changes.length ? <p className="fabrication-empty-inline">Sin cambios respecto a la versión anterior.</p> : <div className="fabrication-version-diff-list">{diff.changes.map((change) => <article className={`fabrication-version-change is-${change.kind}`} key={change.key}>
+              <div className="fabrication-version-change-title"><span className="fabrication-version-change-badge">{change.kind === "added" ? "Agregado" : change.kind === "removed" ? "Retirado" : "Modificado"}</span><strong>{change.label}</strong><small>{change.section}</small></div>
+              <div className="fabrication-version-change-value"><small>Anterior · V{diff.previousVersion}</small><span>{change.previousValue}</span></div>
+              <div className="fabrication-version-change-value"><small>Nuevo · V{diff.currentVersion}</small><span>{change.currentValue}</span></div>
+            </article>)}</div>}
+          </div>}
+          <button aria-expanded={specsOpen} className="fabrication-version-spec-toggle" onClick={() => setVersionOpen((current) => current === version.id ? null : version.id)} type="button">{specsOpen ? "Ocultar especificaciones" : "Consultar especificaciones completas"}<span>{specsOpen ? "−" : "+"}</span></button>
+          {specsOpen && <HistoricalVersionSpecifications version={version} />}
+        </li>;
+      })}</ol>}
     </section>
 
     <div className="fabrication-lifecycle-actions">

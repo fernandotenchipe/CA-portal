@@ -67,7 +67,9 @@ Confirmar:
 
 `archivos` es opcional (predeterminado `[]`). La RPC valida el borrador persistido, dimensiones positivas y tipo `plataforma`; genera la versión desde el contenido persistido y registra la confirmación idempotente. La primera versión confirmada es V1. Una revisión obsoleta devuelve 409. Las llamadas de repetición para una revisión confirmada devuelven la misma versión cuando los archivos coinciden.
 
-`GET .../:id/versiones` devuelve las especificaciones y snapshots históricos con metadatos de adjuntos, sin rutas privadas ni IDs de actor. `POST .../:id/finalizar` no admite cuerpo. `POST .../:id/cancelar` exige `{ "motivo": "..." }`. Finalizar y cancelar se delegan a sus RPC; no se escriben estados directamente desde el backend.
+`GET .../:id/versiones` devuelve las especificaciones y snapshots históricos con metadatos de adjuntos, sin rutas privadas ni IDs de actor. Cada versión agrega el campo opcional y nullable `creada_por_nombre`, obtenido de `usuarios.nombre` mediante la relación `versiones_fabricacion.creada_por`. El campo será `null` si el perfil o su nombre no están disponibles; los usuarios inactivos siguen resolviéndose por nombre. No se devuelven UUID ni otros datos del perfil. Clientes que ignoren este campo conservan compatibilidad.
+
+`POST .../:id/finalizar` no admite cuerpo. `POST .../:id/cancelar` exige `{ "motivo": "..." }`. Finalizar y cancelar se delegan a sus RPC; no se escriben estados directamente desde el backend.
 
 ## Evidencias privadas
 

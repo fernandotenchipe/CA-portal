@@ -49,15 +49,15 @@ export interface FabricationOrder extends FabricationListRow {
 export interface FabricationVersion {
   id: string; numero_version: number; version_esquema: number; especificaciones: FabricationSpecs; revision_borrador: number;
   contexto_snapshot: Record<string, unknown>; creada_en: string; es_excepcional: boolean; archivos: FabricationEvidence[];
+  creada_por_nombre?: string | null;
 }
 
 export interface FabricationPrintDocument {
   folio: string;
   folioHoja: string;
+  tipoCarroceria: string;
   version: number;
   fecha: string;
-  cliente: string;
-  razonSocial: string;
   camion: Array<{ label: string; value: string }>;
   dimensiones: Array<{ label: string; value: string }>;
   componentes: Array<{ group: string; label: string; state: string; quantity?: number }>;
@@ -76,7 +76,6 @@ function textValue(value: unknown): string {
 export function buildFabricationPrintDocument(version: FabricationVersion): FabricationPrintDocument {
   const context = version.contexto_snapshot ?? {};
   const sheet = snapshotRecord(context.hoja_trabajo);
-  const client = snapshotRecord(context.cliente);
   const truck = snapshotRecord(context.camion);
   const specs = version.especificaciones ?? {};
   const dimensions = specs.dimensiones ?? {};
@@ -92,19 +91,14 @@ export function buildFabricationPrintDocument(version: FabricationVersion): Fabr
   return {
     folio: folio.startsWith("#") ? folio : `#${folio}`,
     folioHoja: textValue(sheet.folio),
+    tipoCarroceria: specs.tipo_carroceria === "plataforma" ? "Plataforma" : "",
     version: version.numero_version,
     fecha: version.creada_en,
-    cliente: textValue(client.nombre),
-    razonSocial: textValue(client.razon_social),
     camion: [
       { label: "Número de serie", value: textValue(truck.numero_serie) },
-      { label: "Tipo", value: textValue(truck.tipo) },
       { label: "Marca", value: textValue(truck.marca) },
       { label: "Modelo", value: textValue(truck.modelo) },
       { label: "Año", value: textValue(truck.anio) },
-      { label: "Placas", value: textValue(truck.placas) },
-      { label: "Color", value: textValue(truck.color) },
-      { label: "Chasis", value: textValue(truck.chasis) },
     ].filter((item) => item.value),
     dimensiones: [
       { label: "Largo exterior", value: dimensions.largo_pies === undefined ? "" : `${dimensions.largo_pies} pies` },

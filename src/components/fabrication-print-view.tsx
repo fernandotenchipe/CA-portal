@@ -11,16 +11,15 @@ export function FabricationPrintView({ version }: { version: FabricationVersion 
 
   return <section aria-label="Documento de fabricación para impresión" className="fabrication-print-view">
     <header className="fabrication-print-header">
-      <div><p>Carrocerías Aguirre</p><span>Orden de Fabricación · Plataforma</span></div>
+      <div><p>Carrocerías Aguirre</p><span>Orden de Fabricación</span></div>
       <h1>{document.folio}</h1>
-      <div><strong>Versión V{document.version}</strong><span>{dateLabel(document.fecha)}</span></div>
+      <div><strong>Versión vigente V{document.version}</strong><span>{dateLabel(document.fecha)}</span></div>
     </header>
     <section className="fabrication-print-identification">
       <h2>Identificación</h2>
       <dl>
         <div><dt>Hoja de Trabajo</dt><dd>{document.folioHoja || "—"}</dd></div>
-        <div><dt>Cliente</dt><dd>{document.cliente || "—"}</dd></div>
-        {document.razonSocial && <div><dt>Razón social</dt><dd>{document.razonSocial}</dd></div>}
+        <div><dt>Tipo de carrocería</dt><dd>{document.tipoCarroceria || "—"}</dd></div>
         {document.camion.map((item) => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
       </dl>
     </section>
@@ -34,6 +33,5 @@ export function FabricationPrintView({ version }: { version: FabricationVersion 
     </section>)}
     {document.observaciones && <section><h2>Observaciones</h2><p className="fabrication-print-notes">{document.observaciones}</p></section>}
     {document.especificacionesEspeciales && <section><h2>Especificaciones especiales</h2><p className="fabrication-print-notes">{document.especificacionesEspeciales}</p></section>}
-    <footer>Documento generado desde la versión confirmada V{document.version}. La solicitud de impresión quedó registrada; esto no confirma una impresión física.</footer>
   </section>;
 }
