@@ -2,21 +2,17 @@ import { randomUUID } from "node:crypto";
 import type { FabricationDailyConfig } from "./fabricacion-daily-config.js";
 import type { FabricationDailyRepository, FabricationDailyWindow } from "./fabricacion-daily-repository.js";
 import { buildFabricationDailyDigest, createFabricationDailyEmailContent } from "./fabricacion-daily.js";
-import type { FabricationMailTransport } from "./fabricacion-mail-transport.js";
+import { FabricationMailRejectedError, FabricationMailUncertainError, type FabricationMailTransport } from "./fabricacion-mail-transport.js";
 
 export type FabricationDailyRunResult =
   | { status: "disabled" | "simulation" | "before_cutoff" | "not_due" | "blocked"; preview?: ReturnType<typeof buildFabricationDailyDigest> }
   | { status: "no_changes"; batchDate: string }
-  | { status: "busy" | "backoff" | "uncertain" | "exhausted"; batchDate: string }
-  | { status: "sent"; batchDate: string; versionCount: number; attempt: number }
-  | { status: "failed"; batchDate: string; attempt: number; retryAtMayBeScheduled: boolean };
+  | { status: "busy" | "backoff" | "exhausted"; batchDate: string }
+  | { status: "accepted"; delivery: "unconfirmed"; batchDate: string; versionCount: number; attempt: number }
+  | { status: "failed"; failure: "temporary" | "permanent"; batchDate: string; attempt: number; retryAtMayBeScheduled: boolean }
+  | { status: "uncertain"; batchDate: string; reason: "provider_outcome_unknown" };
 
-export class FabricationMailRejectedError extends Error {
-  constructor(readonly safeCode: string, message = "El proveedor rechazó explícitamente el envío.") {
-    super(message);
-    this.name = "FabricationMailRejectedError";
-  }
-}
+export { FabricationMailRejectedError } from "./fabricacion-mail-transport.js";
 
 function localParts(value: Date, timeZone: string): { date: string; time: string } {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -88,7 +84,7 @@ export class FabricationDailyWorker {
     });
     if (!reservation) return { status: "not_due" };
     if (reservation.estado === "sin_cambios") return { status: "no_changes", batchDate: reservation.fecha_corte_local };
-    if (reservation.estado === "resultado_incierto") return { status: "uncertain", batchDate: reservation.fecha_corte_local };
+    if (reservation.estado === "resultado_incierto") return { status: "uncertain", batchDate: reservation.fecha_corte_local, reason: "provider_outcome_unknown" };
     if (!reservation.reservado) {
       if (reservation.estado === "procesando" || reservation.estado === "pendiente") return { status: "busy", batchDate: reservation.fecha_corte_local };
       if (reservation.estado === "fallido") {
@@ -121,26 +117,28 @@ export class FabricationDailyWorker {
         await repository.finishBatchAttempt({ batchId: reservation.lote_id, leaseId, attemptId: attempt.intento_id,
           result: "resultado_incierto", providerId: null, errorCode: "acceptance_unconfirmed", retrySeconds: 0,
           worker: this.dependencies.workerId ?? "ca-portal-daily-worker" });
-        return { status: "uncertain", batchDate: reservation.fecha_corte_local };
+        return { status: "uncertain", batchDate: reservation.fecha_corte_local, reason: "provider_outcome_unknown" };
       }
       await repository.finishBatchAttempt({ batchId: reservation.lote_id, leaseId, attemptId: attempt.intento_id,
         result: "enviado", providerId: acceptance.providerMessageId, errorCode: null, retrySeconds: 0,
         worker: this.dependencies.workerId ?? "ca-portal-daily-worker" });
-      return { status: "sent", batchDate: reservation.fecha_corte_local, versionCount: digest.versionCount, attempt: attempt.numero_intento };
+      return { status: "accepted", delivery: "unconfirmed", batchDate: reservation.fecha_corte_local, versionCount: digest.versionCount, attempt: attempt.numero_intento };
     } catch (error) {
       if (error instanceof FabricationMailRejectedError) {
-        const delay = retryDelaySeconds(attempt.numero_intento, config.retryBaseSeconds, config.retryMaxSeconds);
+        const delay = Math.min(config.retryMaxSeconds, error.retryAfterSeconds ?? retryDelaySeconds(attempt.numero_intento, config.retryBaseSeconds, config.retryMaxSeconds));
         await repository.finishBatchAttempt({ batchId: reservation.lote_id, leaseId, attemptId: attempt.intento_id,
           result: "fallido", providerId: null, errorCode: /^[A-Za-z0-9_.:-]{1,100}$/u.test(error.safeCode) ? error.safeCode : "provider_rejected",
           retrySeconds: delay, worker: this.dependencies.workerId ?? "ca-portal-daily-worker" });
-        return { status: "failed", batchDate: reservation.fecha_corte_local, attempt: attempt.numero_intento, retryAtMayBeScheduled: attempt.numero_intento < config.maxAttempts };
+        return { status: "failed", failure: error.category, batchDate: reservation.fecha_corte_local, attempt: attempt.numero_intento,
+          retryAtMayBeScheduled: attempt.numero_intento < config.maxAttempts };
       }
       // Un timeout/excepción no demuestra que el proveedor no aceptó el mensaje.
       // El lote queda en conciliación manual; nunca se reenvía automáticamente.
       await repository.finishBatchAttempt({ batchId: reservation.lote_id, leaseId, attemptId: attempt.intento_id,
-        result: "resultado_incierto", providerId: null, errorCode: "provider_result_unknown", retrySeconds: 0,
+        result: "resultado_incierto", providerId: null,
+        errorCode: error instanceof FabricationMailUncertainError ? error.safeCode : "provider_result_unknown", retrySeconds: 0,
         worker: this.dependencies.workerId ?? "ca-portal-daily-worker" });
-      return { status: "uncertain", batchDate: reservation.fecha_corte_local };
+      return { status: "uncertain", batchDate: reservation.fecha_corte_local, reason: "provider_outcome_unknown" };
     }
   }
 }

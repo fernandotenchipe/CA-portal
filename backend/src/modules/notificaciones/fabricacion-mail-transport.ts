@@ -12,7 +12,27 @@ export interface FabricationMailAcceptance {
   providerMessageId: string;
 }
 
-/** Contrato futuro, sin proveedor ni implementación de red en esta fase. */
+export class FabricationMailRejectedError extends Error {
+  constructor(
+    readonly safeCode: string,
+    message = "El proveedor rechazó explícitamente el envío.",
+    readonly category: "temporary" | "permanent" = "temporary",
+    readonly retryAfterSeconds: number | null = null,
+  ) {
+    super(message);
+    this.name = "FabricationMailRejectedError";
+  }
+}
+
+/** El proveedor pudo aceptar el mensaje; no reintentar automáticamente. */
+export class FabricationMailUncertainError extends Error {
+  constructor(readonly safeCode: string, message = "No fue posible confirmar el resultado del proveedor.") {
+    super(message);
+    this.name = "FabricationMailUncertainError";
+  }
+}
+
+/** Contrato de transporte independiente del proveedor. */
 export interface FabricationMailTransport {
   send(message: FabricationDailyMailMessage): Promise<FabricationMailAcceptance>;
 }

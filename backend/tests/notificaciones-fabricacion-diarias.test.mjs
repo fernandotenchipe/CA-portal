@@ -10,6 +10,8 @@ import {
 } from "../dist/modules/notificaciones/fabricacion-daily.js";
 import { readFabricationDailyConfig } from "../dist/modules/notificaciones/fabricacion-daily-config.js";
 import { createFabricationMailPreview } from "../dist/modules/notificaciones/fabricacion-mail-transport.js";
+import { FabricationMailRejectedError as TransportRejectedError, FabricationMailUncertainError } from "../dist/modules/notificaciones/fabricacion-mail-transport.js";
+import { ResendFabricationMailTransport, createFabricationDailyTransport, resendIdempotencyWindowMs } from "../dist/modules/notificaciones/resend-mail-transport.js";
 import { FabricationDailyRepository } from "../dist/modules/notificaciones/fabricacion-daily-repository.js";
 import { FabricationDailyWorker, FabricationMailRejectedError } from "../dist/modules/notificaciones/fabricacion-daily-worker.js";
 
@@ -94,9 +96,9 @@ describe("resumen diario de fabricación", () => {
     assert.ok(content);
     assert.match(content.html, /CARROCERÍAS AGUIRRE/u);
     assert.match(content.html, /Resumen diario de modificaciones de fabricación/u);
-    assert.match(content.html, /Órdenes modificadas/u);
-    assert.match(content.html, /Versiones confirmadas/u);
-    assert.match(content.html, /Modificaciones realizadas/u);
+    assert.match(content.html, /1 orden modificada/u);
+    assert.match(content.html, /1 versión confirmada/u);
+    assert.match(content.html, /3 modificaciones realizadas/u);
     assert.match(content.html, /OF-0042/u);
     assert.match(content.html, /HT-0190/u);
     assert.match(content.html, /SERIE-SINTETICA-0042/u);
@@ -180,7 +182,7 @@ describe("resumen diario de fabricación", () => {
   it("sin cambios no inicia un intento ni llama al transporte", async () => {
     const calls = [];
     const config = { ...readFabricationDailyConfig({ FABRICATION_DAILY_NOTIFICATIONS_ENABLED: "true", FABRICATION_DAILY_SIMULATE_ONLY: "false",
-      FABRICATION_DAILY_PROVIDER: "injected", FABRICATION_DAILY_PROVIDER_API_KEY: "configured", FABRICATION_DAILY_FROM: "noreply@example.test",
+      FABRICATION_DAILY_PROVIDER: "resend", FABRICATION_DAILY_PROVIDER_API_KEY: "configured", FABRICATION_DAILY_FROM: "noreply@example.test",
       FABRICATION_DAILY_TO: "qa@example.test", FABRICATION_DAILY_ELIGIBLE_SINCE: "2026-12-01T00:00:00Z" }),
       eligibleSince: new Date("2026-12-01T00:00:00Z") };
     const repository = { async reserveNextBatch(input) { calls.push(input); return { estado: "sin_cambios", reservado: false, fecha_corte_local: "2026-12-07" }; } };
@@ -204,13 +206,14 @@ describe("resumen diario de fabricación", () => {
       async finishBatchAttempt(value) { calls.push(value.result); },
     };
     const config = { ...readFabricationDailyConfig({ FABRICATION_DAILY_NOTIFICATIONS_ENABLED: "true", FABRICATION_DAILY_SIMULATE_ONLY: "false",
-      FABRICATION_DAILY_PROVIDER: "injected", FABRICATION_DAILY_PROVIDER_API_KEY: "configured", FABRICATION_DAILY_FROM: "noreply@example.test",
+      FABRICATION_DAILY_PROVIDER: "resend", FABRICATION_DAILY_PROVIDER_API_KEY: "configured", FABRICATION_DAILY_FROM: "noreply@example.test",
       FABRICATION_DAILY_TO: "qa@example.test" }), eligibleSince };
     const worker = new FabricationDailyWorker({ config, repository,
       transport: { async send(message) { calls.push(message.idempotencyKey); return { accepted: true, providerMessageId: "provider-accepted" }; } },
       now: () => new Date("2026-12-08T02:00:00Z") });
     const result = await worker.runOnce();
-    assert.equal(result.status, "sent");
+    assert.equal(result.status, "accepted");
+    assert.equal(result.delivery, "unconfirmed");
     assert.deepEqual(calls, ["summary", "attempt", "stable-key", "enviado"]);
   });
 
@@ -223,7 +226,7 @@ describe("resumen diario de fabricación", () => {
       async finishBatchAttempt(value) { this.lastResult = value.result; },
     });
     const config = { ...readFabricationDailyConfig({ FABRICATION_DAILY_NOTIFICATIONS_ENABLED: "true", FABRICATION_DAILY_SIMULATE_ONLY: "false",
-      FABRICATION_DAILY_PROVIDER: "injected", FABRICATION_DAILY_PROVIDER_API_KEY: "configured", FABRICATION_DAILY_FROM: "noreply@example.test",
+      FABRICATION_DAILY_PROVIDER: "resend", FABRICATION_DAILY_PROVIDER_API_KEY: "configured", FABRICATION_DAILY_FROM: "noreply@example.test",
       FABRICATION_DAILY_TO: "qa@example.test" }), eligibleSince: new Date("2026-12-01T00:00Z") };
     const rejectedRepo = makeRepo();
     const rejected = await new FabricationDailyWorker({ config, repository: rejectedRepo,
@@ -257,5 +260,91 @@ describe("resumen diario de fabricación", () => {
     const preview = createFabricationMailPreview({ subject: "Preview sintético", html: "<p>QA</p>", text: "QA" });
     assert.deepEqual(preview, { mode: "simulacion", subject: "Preview sintético", html: "<p>QA</p>", text: "QA" });
     assert.equal(Object.hasOwn(preview, "recipients"), false);
+  });
+
+  it("adapta una aceptación simulada, conserva clave idempotente y oculta destinatarios con BCC", async () => {
+    const requests = [];
+    const transport = new ResendFabricationMailTransport({ apiKey: "re_test_secret", fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      return new Response(JSON.stringify({ id: "resend-message-123" }), { status: 200, headers: { "content-type": "application/json" } });
+    } });
+    const message = { from: "avisos@example.test", recipients: ["uno@example.test", "dos@example.test", "uno@example.test"],
+      subject: "Digest", html: "<p>safe</p>", text: "safe", idempotencyKey: "stable-batch-key" };
+    assert.deepEqual(await transport.send(message), { accepted: true, providerMessageId: "resend-message-123" });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, "https://api.resend.com/emails");
+    assert.equal(requests[0].init.headers.Authorization, "Bearer re_test_secret");
+    assert.equal(requests[0].init.headers["Idempotency-Key"], "stable-batch-key");
+    const body = JSON.parse(requests[0].init.body);
+    assert.deepEqual(body.to, ["uno@example.test"]);
+    assert.deepEqual(body.bcc, ["dos@example.test"]);
+    assert.equal(body.html, "<p>safe</p>");
+    await transport.send(message); // retry simulado del mismo envío lógico
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].init.headers["Idempotency-Key"], requests[0].init.headers["Idempotency-Key"]);
+    assert.equal(requests[1].init.body, requests[0].init.body);
+    assert.equal(resendIdempotencyWindowMs, 24 * 60 * 60 * 1000);
+  });
+
+  it("clasifica credenciales inválidas y errores permanentes sin filtrar detalles del proveedor", async () => {
+    const sensitive = "credential-or-recipient-must-not-leak";
+    const transport = new ResendFabricationMailTransport({ apiKey: "re_secret", fetchImpl: async () =>
+      new Response(JSON.stringify({ name: "invalid_api_key", message: sensitive }), { status: 401 }) });
+    await assert.rejects(transport.send({ from: "a@example.test", recipients: ["b@example.test"], subject: "x", html: "x", text: "x", idempotencyKey: "k" }),
+      (error) => error instanceof TransportRejectedError && error.category === "permanent" && error.safeCode === "resend_auth_rejected"
+        && !error.message.includes(sensitive) && !error.message.includes("re_secret"));
+    for (const status of [400, 403, 422]) {
+      const malformed = new ResendFabricationMailTransport({ apiKey: "re_secret", fetchImpl: async () => new Response("{}", { status }) });
+      await assert.rejects(malformed.send({ from: "a@example.test", recipients: ["b@example.test"], subject: "x", html: "x", text: "x", idempotencyKey: "k" }),
+        (error) => error instanceof TransportRejectedError && error.category === "permanent");
+    }
+  });
+
+  it("clasifica 429 como temporal y respeta Retry-After acotado", async () => {
+    const transport = new ResendFabricationMailTransport({ apiKey: "re_test", fetchImpl: async () =>
+      new Response(JSON.stringify({ message: "private provider detail" }), { status: 429, headers: { "retry-after": "75" } }) });
+    await assert.rejects(transport.send({ from: "a@example.test", recipients: ["b@example.test"], subject: "x", html: "x", text: "x", idempotencyKey: "k" }),
+      (error) => error instanceof TransportRejectedError && error.category === "temporary" && error.retryAfterSeconds === 75
+        && !error.message.includes("private provider detail"));
+  });
+
+  it("trata conflicto concurrente, 5xx, timeout y aceptación sin ID como inciertos", async () => {
+    const message = { from: "a@example.test", recipients: ["b@example.test"], subject: "x", html: "x", text: "x", idempotencyKey: "stable" };
+    for (const status of [408, 409, 500, 503]) {
+      const transport = new ResendFabricationMailTransport({ apiKey: "re_test", fetchImpl: async () => new Response("{}", { status }) });
+      await assert.rejects(transport.send(message), (error) => error instanceof FabricationMailUncertainError);
+    }
+    const timeoutTransport = new ResendFabricationMailTransport({ apiKey: "re_test", timeoutMs: 1, fetchImpl: async (_url, init) => {
+      assert.ok(init.signal);
+      const error = new Error("timeout"); error.name = "AbortError"; throw error;
+    } });
+    await assert.rejects(timeoutTransport.send(message), (error) => error instanceof FabricationMailUncertainError && error.safeCode === "resend_timeout");
+    const noId = new ResendFabricationMailTransport({ apiKey: "re_test", fetchImpl: async () => new Response("{}", { status: 200 }) });
+    await assert.rejects(noId.send(message), (error) => error instanceof FabricationMailUncertainError);
+  });
+
+  it("mantiene simulación sin transporte y valida límites antes de llamar al proveedor", async () => {
+    const config = readFabricationDailyConfig({});
+    assert.equal(createFabricationDailyTransport(config), null);
+    let calls = 0;
+    const transport = new ResendFabricationMailTransport({ apiKey: "re_test", fetchImpl: async () => { calls += 1; return new Response("{}", { status: 200 }); } });
+    await assert.rejects(transport.send({ from: "a@example.test", recipients: Array.from({ length: 51 }, (_, i) => `u${i}@example.test`),
+      subject: "x", html: "x", text: "x", idempotencyKey: "k" }), /destinatarios/u);
+    assert.equal(calls, 0);
+  });
+
+  it("no reintenta lotes inciertos después de la ventana de 24 horas de Resend", async () => {
+    let sends = 0;
+    const config = { ...readFabricationDailyConfig({ FABRICATION_DAILY_NOTIFICATIONS_ENABLED: "true", FABRICATION_DAILY_SIMULATE_ONLY: "false",
+      FABRICATION_DAILY_PROVIDER: "resend", FABRICATION_DAILY_PROVIDER_API_KEY: "re_test", FABRICATION_DAILY_FROM: "a@example.test",
+      FABRICATION_DAILY_TO: "b@example.test", FABRICATION_DAILY_ELIGIBLE_SINCE: "2026-12-01T00:00:00Z" }),
+      eligibleSince: new Date("2026-12-01T00:00:00Z") };
+    const repository = { async reserveNextBatch() { return { estado: "resultado_incierto", reservado: false,
+      fecha_corte_local: "2026-12-06", total_versiones: 2 }; } };
+    const result = await new FabricationDailyWorker({ config, repository,
+      transport: { async send() { sends += 1; return { accepted: true, providerMessageId: "unexpected" }; } },
+      now: () => new Date("2026-12-08T02:00:00Z") }).runOnce();
+    assert.equal(result.status, "uncertain");
+    assert.equal(sends, 0);
   });
 });
