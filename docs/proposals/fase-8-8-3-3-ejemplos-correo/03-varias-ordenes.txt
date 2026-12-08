@@ -1,0 +1,22 @@
+CARROCERÍAS AGUIRRE
+Resumen diario de modificaciones de fabricación
+Periodo: 5 dic 2026, 7:00 p.m. – 6 dic 2026, 7:00 p.m. (hora de Monterrey)
+Órdenes modificadas: 3 · Versiones confirmadas: 3 · Modificaciones: 4
+
+ORDEN DE FABRICACIÓN #OF-SINT-0044
+  Hoja de Trabajo #HT-SINTETICA-OF-SINT-0044 · Serie SERIE-SINTETICA-OF-SINT-0044 · Carrocería Plataforma
+  V1 → V2 · 6 dic 2026, 2:00 p.m. · Confirmada por: Ana Ejemplo
+  Agregado · Piso con Omega: Estado: Sin capturar → Estado: Incluido
+
+ORDEN DE FABRICACIÓN #OF-SINT-0045
+  Hoja de Trabajo #HT-SINTETICA-OF-SINT-0045 · Serie SERIE-SINTETICA-OF-SINT-0045 · Carrocería Plataforma
+  V1 → V2 · 6 dic 2026, 3:00 p.m. · Confirmada por: Carlos Ejemplo
+  Modificado · Ancho exterior: 8 pies → 8.5 pies
+
+ORDEN DE FABRICACIÓN #OF-SINT-0046
+  Hoja de Trabajo #HT-SINTETICA-OF-SINT-0046 · Serie SERIE-SINTETICA-OF-SINT-0046 · Carrocería Plataforma
+  V1 → V2 · 6 dic 2026, 4:00 p.m. · Confirmada por: Elena Ejemplo
+  Agregado · Especificaciones especiales: Contenido anterior omitido por privacidad → Contenido nuevo omitido por privacidad
+  Agregado · Archivo técnico: No incluido → Archivo agregado; nombre omitido por privacidad
+
+Para consultar el historial y los detalles completos, ingresa al portal CA-portal.

@@ -1,0 +1,17 @@
+CARROCERÍAS AGUIRRE
+Resumen diario de modificaciones de fabricación
+Periodo: 5 dic 2026, 7:00 p.m. – 6 dic 2026, 7:00 p.m. (hora de Monterrey)
+Órdenes modificadas: 1 · Versiones confirmadas: 2 · Modificaciones: 5
+
+ORDEN DE FABRICACIÓN #OF-SINT-0043
+  Hoja de Trabajo #HT-SINTETICA-OF-SINT-0043 · Serie SERIE-SINTETICA-OF-SINT-0043 · Carrocería Plataforma
+  V1 → V2 · 6 dic 2026, 1:30 p.m. · Confirmada por: María Ejemplo
+  Agregado · Banderolas: Estado: Pendiente → Estado: Incluido
+  Hoja de Trabajo #HT-SINTETICA-OF-SINT-0043 · Serie SERIE-SINTETICA-OF-SINT-0043 · Carrocería Plataforma
+  V2 → V3 · 6 dic 2026, 4:15 p.m. · Confirmada por: Luis Ejemplo
+  Modificado · Alto exterior: 2 metros → 2.2 metros
+  Retirado · Banderolas: Estado: Incluido → Estado: Pendiente
+  Agregado · Observaciones: Contenido anterior omitido por privacidad → Contenido nuevo omitido por privacidad
+  Agregado · Archivo técnico: No incluido → Archivo agregado; nombre omitido por privacidad
+
+Para consultar el historial y los detalles completos, ingresa al portal CA-portal.

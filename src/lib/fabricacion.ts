@@ -1,4 +1,5 @@
 import { ApiError, type ApiPage } from "./api.ts";
+import { PLATFORM_COMPONENTS as sharedPlatformComponents } from "../../shared/fabrication-platform-components.mjs";
 
 export type ServiceType = "fabricacion_nueva" | "reparacion" | "modificacion";
 export type ComponentState = "pendiente" | "incluido" | "no_aplica";
@@ -150,34 +151,7 @@ export const SERVICE_OPTIONS: Array<{ value: ServiceType; label: string }> = [
   { value: "fabricacion_nueva", label: "Fabricación nueva" }, { value: "reparacion", label: "Reparación" }, { value: "modificacion", label: "Modificación" },
 ];
 
-export const PLATFORM_COMPONENTS: Array<{ key: ComponentKey; label: string; group: string }> = [
-  { key: "piso_1_pulgada", label: 'Piso de 1"', group: "Piso" },
-  { key: "piso_1_5_pulgadas", label: 'Piso de 1½"', group: "Piso" },
-  { key: "piso_con_omega", label: "Piso con Omega", group: "Piso" },
-  { key: "lamina_antiderrapante", label: "Lámina antiderrapante", group: "Piso" },
-  { key: "lamina_lisa", label: "Lámina lisa", group: "Piso" },
-  { key: "redila_claro_abierto", label: "Claro abierto", group: "Redilas" },
-  { key: "redila_claro_cerrado", label: "Claro cerrado", group: "Redilas" },
-  { key: "redila_materialista", label: "Materialista", group: "Redilas" },
-  { key: "puerta_libro", label: "Libro", group: "Tipo de puertas" },
-  { key: "puertas_desmontables", label: "Desmontables", group: "Tipo de puertas" },
-  { key: "puertas_ganaderas", label: "Ganaderas", group: "Tipo de puertas" },
-  { key: "protector_frontal_materialista", label: "Materialista", group: "Protectores frontales" },
-  { key: "protector_tipo_laredo", label: "Protector tipo Laredo", group: "Protectores frontales" },
-  { key: "luces_led", label: "LED", group: "Luces" }, { key: "luces_normal", label: "Normal", group: "Luces" },
-  { key: "focos_laterales", label: "Focos laterales", group: "Luces" }, { key: "portaplaca", label: "Portaplaca", group: "Luces" },
-  { key: "kit_dot", label: "Kit D.O.T.", group: "Luces" },
-  { key: "estribo_normal_40_pulgadas", label: 'Estribo normal de 40"', group: "Defensa" },
-  { key: "estribo_ancho_80_pulgadas", label: 'Estribo ancho de 80"', group: "Defensa" },
-  { key: "estribo_aluminio_toda_defensa", label: "Estribo de aluminio en toda la defensa", group: "Defensa" },
-  { key: "lamina_aluminio_estribo", label: "Lámina de aluminio en el estribo", group: "Defensa" },
-  { key: "banderolas", label: "Banderolas", group: "Accesorios" }, { key: "sirena_reversa", label: "Sirena de reversa", group: "Accesorios" },
-  { key: "caja_herramientas", label: "Caja de herramientas", group: "Accesorios" }, { key: "cajonera", label: "Cajonera", group: "Accesorios" },
-  { key: "topes_hule", label: "Topes de hule", group: "Accesorios" }, { key: "loderas", label: "Loderas", group: "Accesorios" },
-  { key: "estribo_cabina", label: "Estribo en cabina", group: "Accesorios" }, { key: "tanques", label: "Tanques", group: "Accesorios" },
-  { key: "muelles", label: "Muelles", group: "Accesorios" }, { key: "portallantas", label: "Portallantas", group: "Accesorios" },
-  { key: "portarombos", label: "Portarombos", group: "Accesorios" },
-];
+export const PLATFORM_COMPONENTS: Array<{ key: ComponentKey; label: string; group: string }> = sharedPlatformComponents as Array<{ key: ComponentKey; label: string; group: string }>;
 
 export function validateServiceSelection(values: readonly string[]): string | null {
   return new Set(values).size !== values.length || values.some((value) => !SERVICE_OPTIONS.some((item) => item.value === value))

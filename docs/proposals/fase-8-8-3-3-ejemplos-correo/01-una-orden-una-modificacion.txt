@@ -1,0 +1,11 @@
+CARROCERÍAS AGUIRRE
+Resumen diario de modificaciones de fabricación
+Periodo: 5 dic 2026, 7:00 p.m. – 6 dic 2026, 7:00 p.m. (hora de Monterrey)
+Órdenes modificadas: 1 · Versiones confirmadas: 1 · Modificaciones: 1
+
+ORDEN DE FABRICACIÓN #OF-SINT-0042
+  Hoja de Trabajo #HT-SINTETICA-OF-SINT-0042 · Serie SERIE-SINTETICA-OF-SINT-0042 · Carrocería Plataforma
+  V1 → V2 · 6 dic 2026, 2:00 p.m. · Confirmada por: Responsable Sintético
+  Modificado · Largo exterior: 12 pies → 14 pies
+
+Para consultar el historial y los detalles completos, ingresa al portal CA-portal.
