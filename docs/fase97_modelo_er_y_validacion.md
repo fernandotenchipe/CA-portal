@@ -1,3 +1,5 @@
+> **Continuidad del proyecto (2026-12-09):** La propuesta Fase 9.7.3 fue validada y aplicada al Supabase de desarrollo; las decisiones y resultados vigentes están en [registro-cambios.md](database/registro-cambios.md) y [API de Catálogo y Cotizaciones](backend-catalogo-cotizaciones-api.md). Los dictámenes NO-GO que aparecen abajo corresponden al estado histórico de las revisiones 9.7.1/9.7.2 y fueron sustituidos por la autorización posterior del usuario y la validación registrada.
+
 > **Actualización de continuidad:** Este archivo conserva el diagnóstico de Fase 9.7.1. La propuesta funcional y el harness local de Fase 9.7.2 están en [fase972_postgres17_windows_y_pruebas.md](fase972_postgres17_windows_y_pruebas.md) y `supabase/proposals/202612090001_fase97_catalogo_cotizaciones_propuesta.sql`. El estado final sigue siendo NO-GO hasta ejecutar PostgreSQL 17 real.
 
 # CA-portal Fase 9.7.1 — ER refinado y revisión de la propuesta
@@ -99,6 +101,15 @@ SELECT relname, relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.re
  WHERE n.nspname='public' AND relname LIKE 'catalogo_%' OR relname LIKE 'cotizacion%';
 -- Comparar inventario/hash de tablas, constraints y triggers de los módulos existentes antes/después.
 ```
+
+## Aclaraciones de Fase 9.7.3.1
+
+- `cotizaciones.unidad_id` no es único: un camión puede tener cotizaciones separadas por solicitud. `clave_idempotencia` sigue siendo única para que reintentos de la misma operación devuelvan la cotización ya creada.
+- Un cargo especial se configura únicamente en las combinaciones técnicas/comerciales donde aplica y debe tener tratamiento `OBLIGATORIO`. PostgreSQL lo selecciona automáticamente, impide cambiarlo a opcional/incluido, valida su presencia al emitir y evita repetirlo en una revisión. El importe queda en el concepto histórico de la revisión.
+- El caso Chevrolet C36 alargado se prueba con fixture sintético asociado solo a la configuración extendida. No se agrega ese cargo ni una tarifa comercial a la propuesta de catálogo.
+- La función compartida `notificar_evento_auditado()` no se reemplaza. La propuesta filtra en el `WHEN` de su trigger las entidades nuevas y el contexto temporal de la siembra de permisos; los demás eventos siguen ejecutando la función vigente.
+- La redefinición del trigger compartido debe validarse con rollback antes de aplicación y ejecutarse en una ventana de baja actividad; el DDL puede bloquear escrituras concurrentes a `auditoria` hasta cerrar la transacción.
+- Si la regla técnica de un cargo cambia después de guardar un borrador, la emisión se rechaza y el borrador debe guardarse de nuevo para recalcular conceptos. No se carga precio C36 en la propuesta; sin una tarifa configurada, no se puede emitir ese cargo con precio de catálogo.
 
 ## Estado de las verificaciones
 

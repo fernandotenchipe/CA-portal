@@ -9,10 +9,12 @@ import { DocumentosModule } from "./modules/documentos/index.js";
 import { TrabajosModule } from "./modules/documentos/trabajos.js";
 import { DatosFisicosModule } from "./modules/documentos/fisica.js";
 import { FabricacionModule } from "./modules/fabricacion/index.js";
+import { CatalogoCotizacionesModule } from "./modules/catalogo-cotizaciones/index.js";
 import type { AuthServiceContract, AuthenticatedUser } from "./types/auth.js";
 import type { ClienteModuleContract, DocumentoModuleContract, FabricacionModuleContract, FisicaModuleContract, TrabajoModuleContract, UnidadModuleContract } from "./types/business.js";
 import { normalizeNumeroSerie, parseDocumentoListQuery, parseListQuery, validateUuid } from "./validations/index.js";
 import { parseFabricationListQuery, validateCancellation, validateConfirm, validateCreateOrder, validateDraft, validateServiceTypes } from "./modules/fabricacion/validation.js";
+import { parseQuoteListQuery } from "./modules/catalogo-cotizaciones/validation.js";
 
 const maxBodyBytes = 32 * 1024;
 
@@ -23,6 +25,7 @@ interface AppDependencies {
   fisica?: FisicaModuleContract;
   trabajos?: TrabajoModuleContract;
   fabricacion?: FabricacionModuleContract;
+  comercial?: CatalogoCotizacionesModule;
 }
 
 type BusinessRoute =
@@ -33,6 +36,12 @@ type BusinessRoute =
   | { resource: "trabajos"; action: "list" | "create" | "update" | "finalize"; id?: string; documentId?: string; permission: string }
   | { resource: "fabricacion"; action: "list" | "eligible" | "create" | "get" | "draft" | "confirm" | "versions" | "finalize" | "cancel" | "evidence_list" | "evidence_upload" | "evidence_confirm" | "evidence_download" | "evidence_delete" | "print"; id?: string; childId?: string; permission: string }
   | { resource: "documento_servicios"; action: "get" | "replace"; id: string; permission: string };
+
+type CommercialRoute =
+  | { resource: "catalogo"; action: "get" | "history" | "create_family" | "create_model" | "create_body" | "create_configuration" | "set_configuration_active" | "create_rule" | "create_accessory" | "assign_accessory" | "create_base_tariff" | "create_accessory_tariff"; id?: string; permission: string }
+  | { resource: "cotizaciones"; action: "list" | "get" | "create" | "draft" | "new_revision" | "emit" | "accept" | "reject" | "cancel"; id?: string; revisionId?: string; permission: string };
+
+type ResolvedBusinessRoute = BusinessRoute | CommercialRoute;
 
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, {
@@ -51,10 +60,45 @@ function requestSegments(path: string): string[] {
   }
 }
 
-function resolveBusinessRoute(segments: string[], method: string): BusinessRoute | null {
+function resolveBusinessRoute(segments: string[], method: string): ResolvedBusinessRoute | null {
   if (segments[0] !== "api") return null;
   const verb = method.toUpperCase();
   const [resource, id, nested] = segments.slice(1);
+
+  if (resource === "catalogo") {
+    const read = businessPermissions.catalogo.consultar;
+    const administer = businessPermissions.catalogo.administrar;
+    const prices = businessPermissions.catalogo.tarifasModificar;
+    if (segments.length === 2 && verb === "GET") return { resource, action: "get", permission: read };
+    if (segments.length === 3 && id === "historial-precios" && verb === "GET") return { resource, action: "history", permission: read };
+    if (segments.length === 3 && verb === "POST") {
+      if (id === "familias") return { resource, action: "create_family", permission: administer };
+      if (id === "modelos") return { resource, action: "create_model", permission: administer };
+      if (id === "tipos-carroceria") return { resource, action: "create_body", permission: administer };
+      if (id === "configuraciones") return { resource, action: "create_configuration", permission: administer };
+      if (id === "reglas-modelo") return { resource, action: "create_rule", permission: administer };
+      if (id === "accesorios") return { resource, action: "create_accessory", permission: administer };
+      if (id === "tarifas-fabricacion") return { resource, action: "create_base_tariff", permission: prices };
+      if (id === "tarifas-accesorios") return { resource, action: "create_accessory_tariff", permission: prices };
+    }
+    if (segments.length === 5 && id === "configuraciones" && segments[4] === "estado" && verb === "PATCH") return { resource, action: "set_configuration_active", id: nested, permission: administer };
+    if (segments.length === 5 && id === "configuraciones" && segments[4] === "accesorios" && verb === "POST") return { resource, action: "assign_accessory", id: nested, permission: administer };
+    throw new HttpError(405, "Método o ruta de catálogo no permitidos.", "method_not_allowed");
+  }
+
+  if (resource === "cotizaciones") {
+    const permissions = businessPermissions.cotizaciones;
+    if (segments.length === 2 && verb === "GET") return { resource, action: "list", permission: permissions.consultar };
+    if (segments.length === 2 && verb === "POST") return { resource, action: "create", permission: permissions.crear };
+    if (segments.length === 3 && verb === "GET") return { resource, action: "get", id, permission: permissions.consultar };
+    if (segments.length === 4 && id && nested === "cancelar" && verb === "POST") return { resource, action: "cancel", id, permission: permissions.cancelar };
+    if (segments.length === 4 && id && nested === "revisiones" && verb === "POST") return { resource, action: "new_revision", id, permission: permissions.editar };
+    if (id && segments.length === 6 && segments[3] === "revisiones" && segments[5] === "borrador" && verb === "PATCH") return { resource, action: "draft", id, revisionId: segments[4], permission: permissions.editar };
+    if (id && segments.length === 6 && segments[3] === "revisiones" && segments[5] === "emitir" && verb === "POST") return { resource, action: "emit", id, revisionId: segments[4], permission: permissions.emitir };
+    if (id && segments.length === 6 && segments[3] === "revisiones" && segments[5] === "aceptar" && verb === "POST") return { resource, action: "accept", id, revisionId: segments[4], permission: permissions.aceptar };
+    if (id && segments.length === 6 && segments[3] === "revisiones" && segments[5] === "rechazar" && verb === "POST") return { resource, action: "reject", id, revisionId: segments[4], permission: permissions.rechazar };
+    throw new HttpError(405, "Método o ruta de cotizaciones no permitidos.", "method_not_allowed");
+  }
 
   if (resource === "ordenes-fabricacion") {
     const permissions = businessPermissions.fabricacion;
@@ -199,7 +243,7 @@ function jsonError(response: ServerResponse, error: unknown): void {
 }
 
 async function dispatchBusinessRoute(
-  route: BusinessRoute,
+  route: ResolvedBusinessRoute,
   url: URL,
   request: IncomingMessage,
   response: ServerResponse,
@@ -210,11 +254,41 @@ async function dispatchBusinessRoute(
   fisica: FisicaModuleContract,
   trabajos: TrabajoModuleContract,
   fabricacion: FabricacionModuleContract,
+  comercial: CatalogoCotizacionesModule,
 ): Promise<void> {
   if (!hasPermission(user, route.permission)) {
     sendJson(response, 403, { error: "No tienes permiso para realizar esta operación.", code: "permission_denied" });
     return;
   }
+
+  if (route.resource === "catalogo") {
+    if (route.action === "get") { sendJson(response, 200, { data: await comercial.getCatalog() }); return; }
+    if (route.action === "history") { sendJson(response, 200, { data: await comercial.listPriceHistory() }); return; }
+    if (route.action === "create_family") { sendJson(response, 201, { data: await comercial.createFamily(await readJsonBody(request), user) }); return; }
+    if (route.action === "create_model") { sendJson(response, 201, { data: await comercial.createModel(await readJsonBody(request), user) }); return; }
+    if (route.action === "create_body") { sendJson(response, 201, { data: await comercial.createBody(await readJsonBody(request), user) }); return; }
+    if (route.action === "create_configuration") { sendJson(response, 201, { data: await comercial.createConfiguration(await readJsonBody(request), user) }); return; }
+    if (route.action === "create_rule") { sendJson(response, 201, { data: await comercial.createModelRule(await readJsonBody(request), user) }); return; }
+    if (route.action === "create_accessory") { sendJson(response, 201, { data: await comercial.createAccessory(await readJsonBody(request), user) }); return; }
+    if (route.action === "create_base_tariff") { sendJson(response, 201, { data: await comercial.createBaseTariff(await readJsonBody(request), user) }); return; }
+    if (route.action === "create_accessory_tariff") { sendJson(response, 201, { data: await comercial.createAccessoryTariff(await readJsonBody(request), user) }); return; }
+    if (route.action === "assign_accessory") { const body = await readJsonBody(request); if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "El cuerpo debe ser un objeto JSON.", "invalid_body"); sendJson(response, 201, { data: await comercial.assignAccessory({ ...(body as Record<string, unknown>), configuracion_id: validateUuid(route.id ?? "", "configuracion_id") }, user) }); return; }
+    if (route.action === "set_configuration_active") { const body = await readJsonBody(request); if (!body || typeof body !== "object" || typeof (body as Record<string, unknown>).activo !== "boolean") throw new HttpError(422, "activo debe ser booleano.", "invalid_field"); const result = await comercial.setConfigurationActive(validateUuid(route.id ?? "", "configuracion_id"), (body as { activo: boolean }).activo, user); if (!result) throw new HttpError(404, "No existe la configuración indicada.", "configuration_not_found"); sendJson(response, 200, { data: result }); return; }
+  }
+  if (route.resource === "cotizaciones") {
+    if (route.action === "list") { sendJson(response, 200, await comercial.listQuotes(parseQuoteListQuery(url.searchParams))); return; }
+    if (route.action === "create") { sendJson(response, 201, { data: await comercial.createQuote(await readJsonBody(request), user) }); return; }
+    const quoteId = validateUuid(route.id ?? "", "cotizacion_id");
+    if (route.action === "get") { const result = await comercial.getQuote(quoteId); if (!result) throw new HttpError(404, "No existe la cotización indicada.", "quote_not_found"); sendJson(response, 200, { data: result }); return; }
+    if (route.action === "cancel") { await comercial.cancelQuote(quoteId, await readJsonBody(request), user); sendJson(response, 200, { data: await comercial.getQuote(quoteId) }); return; }
+    if (route.action === "new_revision") { sendJson(response, 201, { data: await comercial.createRevision(quoteId, user) }); return; }
+    const revisionId = validateUuid(route.revisionId ?? "", "revision_id");
+    if (route.action === "draft") { sendJson(response, 200, { data: await comercial.saveDraft(quoteId, revisionId, await readJsonBody(request), user) }); return; }
+    if (route.action === "emit") { const body = await readJsonBody(request) as Record<string, unknown>; if (!Number.isInteger(body?.version_borrador)) throw new HttpError(422, "version_borrador es obligatorio.", "invalid_field"); sendJson(response, 200, { data: await comercial.emitQuote(quoteId, revisionId, body.version_borrador as number, user) }); return; }
+    if (route.action === "accept") { sendJson(response, 200, { data: await comercial.acceptQuote(quoteId, revisionId, await readOptionalJsonBody(request), user) }); return; }
+    if (route.action === "reject") { await comercial.rejectQuote(quoteId, revisionId, await readJsonBody(request), user); sendJson(response, 200, { data: await comercial.getQuote(quoteId) }); return; }
+  }
+  if (route.resource === "catalogo" || route.resource === "cotizaciones") throw new HttpError(405, "Operación comercial no permitida.", "method_not_allowed");
 
   if (route.resource === "documento_servicios") {
     const documentId = validateUuid(route.id, "documento_corto_id");
@@ -465,6 +539,7 @@ export function createApp(
   const fisica = dependencies.fisica ?? new DatosFisicosModule();
   const trabajos = dependencies.trabajos ?? new TrabajosModule();
   const fabricacion = dependencies.fabricacion ?? new FabricacionModule();
+  const comercial = dependencies.comercial ?? new CatalogoCotizacionesModule();
 
   return createServer(async (request, response) => {
     let url: URL;
@@ -520,7 +595,7 @@ export function createApp(
         sendJson(response, 404, { error: "Recurso no encontrado.", code: "not_found" });
         return;
       }
-      await dispatchBusinessRoute(route, url, request, response, authentication.user, clientes, unidades, documentos, fisica, trabajos, fabricacion);
+      await dispatchBusinessRoute(route, url, request, response, authentication.user, clientes, unidades, documentos, fisica, trabajos, fabricacion, comercial);
     } catch (error) {
       jsonError(response, error);
     }

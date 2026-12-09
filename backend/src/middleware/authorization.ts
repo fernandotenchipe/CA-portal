@@ -13,6 +13,8 @@ export function hasPermission(user: AuthenticatedUser, permission: string): bool
   if (fabricacionPermissionSet.has(permission) && !businessRoleCodes.has(user.rol.codigo)) {
     return false;
   }
+  if (commercialCatalogPermissionSet.has(permission) && !commercialRoleCodes.has(user.rol.codigo)) return false;
+  if (["catalogo.administrar", "catalogo.tarifas_modificar"].includes(permission) && user.rol.codigo !== "ADMINISTRACION") return false;
   return user.permisos.includes(permission);
 }
 
@@ -30,6 +32,13 @@ const fabricacionPermissionSet = new Set([
   "ordenes_fabricacion.consultar", "ordenes_fabricacion.crear", "ordenes_fabricacion.editar",
   "ordenes_fabricacion.confirmar", "ordenes_fabricacion.finalizar", "ordenes_fabricacion.cancelar",
   "ordenes_fabricacion.descargar", "ordenes_fabricacion.imprimir",
+]);
+const commercialRoleCodes = new Set(["ADMINISTRACION", "VENTAS"]);
+const commercialCatalogPermissionSet = new Set([
+  "catalogo.consultar", "catalogo.administrar", "catalogo.tarifas_modificar",
+  "cotizaciones.consultar", "cotizaciones.crear", "cotizaciones.editar_borrador",
+  "cotizaciones.emitir_revision", "cotizaciones.aceptar", "cotizaciones.rechazar",
+  "cotizaciones.cancelar", "cotizaciones.documentos_descargar",
 ]);
 
 export const businessPermissions = {
@@ -62,5 +71,19 @@ export const businessPermissions = {
     cancelar: "ordenes_fabricacion.cancelar",
     descargar: "ordenes_fabricacion.descargar",
     imprimir: "ordenes_fabricacion.imprimir",
+  },
+  catalogo: {
+    consultar: "catalogo.consultar",
+    administrar: "catalogo.administrar",
+    tarifasModificar: "catalogo.tarifas_modificar",
+  },
+  cotizaciones: {
+    consultar: "cotizaciones.consultar",
+    crear: "cotizaciones.crear",
+    editar: "cotizaciones.editar_borrador",
+    emitir: "cotizaciones.emitir_revision",
+    aceptar: "cotizaciones.aceptar",
+    rechazar: "cotizaciones.rechazar",
+    cancelar: "cotizaciones.cancelar",
   },
 } as const;

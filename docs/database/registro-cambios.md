@@ -63,3 +63,26 @@ Saltos de folio digital, reactivación de cancelados, operaciones excepcionales 
 ## Validación
 
 Solo inspección estática y revisión textual; no se encontró PostgreSQL local ni parser SQL. No se conectó ni ejecutó nada en Supabase. Pendiente prueba de creación de esquema, triggers, grants y RLS en entorno local/aislado.
+
+## CA-portal Fase 9.7.3 — aplicación real en Supabase de desarrollo
+
+- El 2026-12-09 se confirmó el destino de desarrollo por `backend/.env`, conexión PostgreSQL 17.12 con TLS verificado y 34 tablas públicas antes de aplicar la propuesta. No había esquema parcial.
+- La propuesta se aplicó transaccionalmente al Supabase de desarrollo y se ejecutaron las pruebas preparadas con rollback. Las 14 tablas quedaron con RLS y sin políticas directas para `anon`/`authenticated`; las operaciones se canalizan por backend y RPC autorizados. La función heredada `notificar_evento_auditado()` no se reemplazó.
+- El esquema propuesto está versionado en `supabase/migrations/202612090001_fase97_catalogo_cotizaciones.sql`. El ledger `supabase_migrations.schema_migrations` no existía en el proyecto, por lo que la aplicación original fue manual; no volver a aplicar 001 en la misma base.
+- El hotfix 002 serializa mutaciones de catálogo contra emisión, fue aplicado como `CREATE OR REPLACE` y probado con dos sesiones: la emisión quedó esperando al cambio de configuración y, al confirmarse la desactivación, rechazó la emisión. El escenario terminó con cotización sintética cancelada y configuración/actor inactivos.
+- Al 2026-12-09 el backend/frontend se conectan a las funciones implementadas. Los datos iniciales aprobados de familias y carrocerías están registrados por la migración 003. No hay modelos, configuraciones dimensionales ni precios comerciales cargados porque no se proporcionaron esos datos.
+- QA: una cotización de prueba abierta se canceló; conteo posterior 0 abiertas / 6 canceladas. Un registro de tarifa QA inmutable permanece con motivo QA y se excluye de catálogo e historial. El perfil sintético queda inactivo. No se borraron auditorías.
+- La ejecución previa de QA anotó cuatro cotizaciones canceladas; una prueba posterior de concurrencia produjo una más y esta limpieza la sexta. Los eventos y revisiones siguen retenidos para trazabilidad.
+- Respaldo previo recuperable de objetos tocados: `supabase/backups/fase973_preflight_20261209.sql`. Se probó restauración aislada del trigger modificado antes de aplicar.
+- Estado final: 48 tablas públicas, sin migraciones remotas repetidas, Storage intacto, notificaciones de correo pausadas. El repositorio conserva migraciones 001–003 como fuente sincronizada; no usar `supabase db push` sobre el ledger no inicializado.
+
+## Cierre de implementación Fase 9.7.3.2 — 2026-12-09
+
+- Backend y frontend de catálogo/cotizaciones implementados. API y contrato técnico: [docs/backend-catalogo-cotizaciones-api.md](../backend-catalogo-cotizaciones-api.md). Las migraciones 001–003 registran DDL, coordinación de concurrencia y datos base aprobados.
+- Verificaciones finales: TypeScript frontend/backend, ESLint dirigido y build de Next.js 16.4.6 completados correctamente. Ocho suites frontend pasaron. Backend: 111 aprobadas de 113, 2 saltadas por requerir PostgreSQL local; además, las 4 pruebas nuevas del módulo pasaron por separado.
+- Smoke HTTP recién compilado contra PostgreSQL 17.12/Supabase de desarrollo: pasó lectura del catálogo/historial, exclusión QA, escritura auditada con actor sintético, denegación a Ventas para mutar catálogo y validación de entrada. El actor sintético quedó inactivo.
+- Prueba específica anterior de dos sesiones para mutación de catálogo y emisión: pasó; la emisión esperó el bloqueo y validó la nueva configuración después del commit de la mutación.
+- Estado consultado al cierre: 48 tablas públicas; dos familias aprobadas y tres tipos de carrocería activos; cero configuraciones dimensionales y cero tarifas comerciales; cero cotizaciones QA abiertas, seis canceladas y una tarifa QA inmutable excluida de consultas comerciales. No se agregaron modelos, dimensiones, tasas ni precios.
+- No se ejecutó supabase db push; el proyecto no tenía ledger supabase_migrations.schema_migrations, así que el historial local de migraciones documenta la aplicación manual, sin crear ni reconstruir el ledger. Respaldo focalizado recuperable: supabase/backups/fase973_preflight_20261209.sql.
+- No se modificó Storage ni se activaron correos/Resend. La aceptación puede registrarse sin comprobante; PDF definitivo y carga del comprobante permanecen fuera de esta fase.
+- Pendiente para una prueba HTTP completa de crear/emitir/aceptar: Administración debe cargar modelos, dimensiones/configuraciones y tarifas comerciales aprobadas. El frontend no precarga ni estima esos datos.

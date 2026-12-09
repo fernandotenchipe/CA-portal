@@ -1,6 +1,7 @@
 BEGIN;
 
--- CA-portal Fase 9.7.1. PROPUESTA SOLAMENTE: no ejecutar en Supabase real.
+-- CA-portal Fase 9.7.3. Validada con ROLLBACK y aplicada en Supabase de desarrollo el 2026-12-09.
+-- No volver a ejecutar: crea objetos sin IF NOT EXISTS y el esquema ya está instalado en desarrollo.
 -- Prerrequisitos: esquema core, usuarios/roles/permisos, unidades/clientes,
 -- documentos_cortos y auditoria del esquema existente. No crea ni cambia Storage.
 
@@ -226,26 +227,35 @@ END $$;
 -- El vencimiento conserva la hora local de emisión y suma días de calendario en America/Monterrey.
 -- service_role es una credencial backend; los endpoints deberán establecer el actor autenticado.
 
--- Mantiene notificaciones pausadas para este módulo sin cambiar la conducta de otros módulos.
-CREATE OR REPLACE FUNCTION public.notificar_evento_auditado()
-RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-DECLARE notice_id uuid; actor_name text; action_label text;
+-- No se reemplaza notificar_evento_auditado(): se conserva íntegra la rutina compartida.
+-- El trigger existente solo se filtra para las entidades nuevas y para esta siembra local.
+DO $$
 BEGIN
-  IF current_setting('app.suprimir_notificaciones',true)='true'
-     OR NEW.entidad IN (
-       'public.catalogo_familias_vehiculo','public.catalogo_modelos_vehiculo','public.catalogo_tipos_carroceria',
-       'public.catalogo_configuraciones','public.catalogo_tarifas_fabricacion','public.catalogo_reglas_modelo',
-       'public.catalogo_accesorios','public.catalogo_configuracion_accesorios','public.catalogo_tarifas_accesorio',
-       'public.cotizaciones','public.cotizacion_revisiones','public.cotizacion_conceptos',
-       'public.cotizacion_archivos','public.cotizacion_aceptaciones'
-     ) THEN RETURN NEW; END IF;
-  SELECT u.nombre INTO actor_name FROM public.usuarios u WHERE u.id=NEW.usuario_id;
-  IF NEW.tipo_actor='sistema' THEN actor_name:='El sistema'; ELSE actor_name:=coalesce(actor_name,'Un trabajador'); END IF;
-  action_label:=CASE NEW.operacion WHEN 'INSERT' THEN 'registró' WHEN 'UPDATE' THEN 'actualizó' WHEN 'CANCEL' THEN 'canceló' WHEN 'DELETE' THEN 'eliminó' END;
-  INSERT INTO public.notificaciones(auditoria_id,titulo,mensaje) VALUES(NEW.id,'Cambio en '||split_part(NEW.entidad,'.',2),actor_name||' '||action_label||' información en '||split_part(NEW.entidad,'.',2)) RETURNING id INTO notice_id;
-  INSERT INTO public.notificacion_usuarios(notificacion_id,usuario_id) SELECT notice_id,u.id FROM public.usuarios u WHERE u.activo;
-  RETURN NEW;
+  IF to_regprocedure('public.notificar_evento_auditado()') IS NULL OR NOT EXISTS (
+    SELECT 1 FROM pg_trigger t
+    WHERE t.tgrelid='public.auditoria'::regclass
+      AND t.tgname='auditoria_generar_notificacion'
+      AND NOT t.tgisinternal
+      AND t.tgfoid=to_regprocedure('public.notificar_evento_auditado()')::oid
+  ) THEN
+    RAISE EXCEPTION 'El trigger compartido de notificaciones no coincide con el esquema auditado';
+  END IF;
 END $$;
+DROP TRIGGER auditoria_generar_notificacion ON public.auditoria;
+CREATE TRIGGER auditoria_generar_notificacion
+AFTER INSERT ON public.auditoria
+FOR EACH ROW
+WHEN (
+  current_setting('app.suprimir_notificaciones',true) IS DISTINCT FROM 'true'
+  AND coalesce(NEW.entidad,'') NOT IN (
+    'public.catalogo_familias_vehiculo','public.catalogo_modelos_vehiculo','public.catalogo_tipos_carroceria',
+    'public.catalogo_configuraciones','public.catalogo_tarifas_fabricacion','public.catalogo_reglas_modelo',
+    'public.catalogo_accesorios','public.catalogo_configuracion_accesorios','public.catalogo_tarifas_accesorio',
+    'public.cotizaciones','public.cotizacion_revisiones','public.cotizacion_conceptos',
+    'public.cotizacion_archivos','public.cotizacion_aceptaciones'
+  )
+)
+EXECUTE FUNCTION public.notificar_evento_auditado();
 
 -- Iteraciones de cotización: validación de actor/permisos, snapshots y ciclo comercial.
 -- Estas funciones son las únicas rutas de escritura para las tablas transaccionales.
@@ -266,10 +276,71 @@ REVOKE ALL ON FUNCTION public.cotizaciones_actor_exigir(text,text) FROM PUBLIC, 
 
 CREATE OR REPLACE FUNCTION public.catalogo_validar_actor_mutacion()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-DECLARE v_operacion text;
+DECLARE v_operacion text; v_clase text; v_configuracion_id uuid; v_modelo_id uuid; v_tipo_id uuid; v_familia_id uuid; v_accesorio_id uuid;
 BEGIN
   v_operacion:=CASE WHEN TG_TABLE_NAME IN ('catalogo_tarifas_fabricacion','catalogo_tarifas_accesorio') THEN 'tarifas_modificar' ELSE 'administrar' END;
   PERFORM public.cotizaciones_actor_exigir('catalogo',v_operacion);
+  -- La emisión toma SHARE sobre cada configuración; toda mutación que pueda
+  -- cambiar su tarifa, compatibilidad o conceptos obligatorios toma UPDATE.
+  -- Así la validación final serializa ambas operaciones sin bloquear otras configuraciones.
+  IF TG_TABLE_NAME='catalogo_configuraciones' THEN
+    v_configuracion_id:=CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END;
+    PERFORM 1 FROM public.catalogo_configuraciones c WHERE c.id=v_configuracion_id FOR UPDATE;
+  ELSIF TG_TABLE_NAME='catalogo_tarifas_fabricacion' THEN
+    v_configuracion_id:=CASE WHEN TG_OP='DELETE' THEN OLD.configuracion_id ELSE NEW.configuracion_id END;
+    PERFORM 1 FROM public.catalogo_configuraciones c WHERE c.id=v_configuracion_id FOR UPDATE;
+  ELSIF TG_TABLE_NAME='catalogo_configuracion_accesorios' THEN
+    PERFORM c.id FROM public.catalogo_configuraciones c
+    WHERE c.id=ANY(ARRAY[CASE WHEN TG_OP='DELETE' THEN NULL ELSE NEW.configuracion_id END,CASE WHEN TG_OP='INSERT' THEN NULL ELSE OLD.configuracion_id END]::uuid[])
+    ORDER BY c.id FOR UPDATE OF c;
+  ELSIF TG_TABLE_NAME='catalogo_tarifas_accesorio' THEN
+    v_configuracion_id:=CASE WHEN TG_OP='DELETE' THEN OLD.configuracion_accesorio_id ELSE NEW.configuracion_accesorio_id END;
+    PERFORM c.id FROM public.catalogo_configuraciones c
+    JOIN public.catalogo_configuracion_accesorios ca ON ca.configuracion_id=c.id
+    WHERE ca.id=v_configuracion_id ORDER BY c.id FOR UPDATE OF c;
+  ELSIF TG_TABLE_NAME='catalogo_reglas_modelo' THEN
+    v_modelo_id:=CASE WHEN TG_OP='DELETE' THEN OLD.modelo_id ELSE NEW.modelo_id END;
+    v_tipo_id:=CASE WHEN TG_OP='DELETE' THEN OLD.tipo_carroceria_id ELSE NEW.tipo_carroceria_id END;
+    SELECT m.familia_id INTO v_familia_id FROM public.catalogo_modelos_vehiculo m WHERE m.id=v_modelo_id;
+    PERFORM c.id FROM public.catalogo_configuraciones c
+    WHERE c.familia_id=v_familia_id AND c.tipo_carroceria_id=v_tipo_id ORDER BY c.id FOR UPDATE OF c;
+  ELSIF TG_TABLE_NAME='catalogo_accesorios' THEN
+    v_accesorio_id:=CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END;
+    PERFORM c.id FROM public.catalogo_configuraciones c
+    JOIN public.catalogo_configuracion_accesorios ca ON ca.configuracion_id=c.id
+    WHERE ca.accesorio_id=v_accesorio_id ORDER BY c.id FOR UPDATE OF c;
+  ELSIF TG_TABLE_NAME='catalogo_modelos_vehiculo' THEN
+    PERFORM c.id FROM public.catalogo_configuraciones c
+    WHERE c.familia_id=ANY(ARRAY[CASE WHEN TG_OP='DELETE' THEN NULL ELSE NEW.familia_id END,CASE WHEN TG_OP='INSERT' THEN NULL ELSE OLD.familia_id END]::uuid[])
+    ORDER BY c.id FOR UPDATE OF c;
+  ELSIF TG_TABLE_NAME='catalogo_tipos_carroceria' THEN
+    PERFORM c.id FROM public.catalogo_configuraciones c
+    WHERE c.tipo_carroceria_id=ANY(ARRAY[CASE WHEN TG_OP='DELETE' THEN NULL ELSE NEW.id END,CASE WHEN TG_OP='INSERT' THEN NULL ELSE OLD.id END]::uuid[])
+    ORDER BY c.id FOR UPDATE OF c;
+  ELSIF TG_TABLE_NAME='catalogo_familias_vehiculo' THEN
+    PERFORM c.id FROM public.catalogo_configuraciones c
+    WHERE c.familia_id=CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END
+    ORDER BY c.id FOR UPDATE OF c;
+  END IF;
+  IF TG_TABLE_NAME='catalogo_configuracion_accesorios' AND TG_OP<>'DELETE' THEN
+    SELECT clase INTO v_clase FROM public.catalogo_accesorios WHERE id=NEW.accesorio_id;
+    IF v_clase='CARGO_ESPECIAL' AND NEW.tratamiento<>'OBLIGATORIO' THEN
+      RAISE EXCEPTION 'Todo cargo especial aplicable debe configurarse como obligatorio';
+    END IF;
+  ELSIF TG_TABLE_NAME='catalogo_accesorios' AND TG_OP='UPDATE' THEN
+    IF NEW.clase IS DISTINCT FROM OLD.clase AND (
+      EXISTS (SELECT 1 FROM public.catalogo_configuracion_accesorios ca WHERE ca.accesorio_id=NEW.id)
+      OR EXISTS (SELECT 1 FROM public.cotizacion_conceptos cc WHERE cc.accesorio_id=NEW.id)
+    ) THEN
+      RAISE EXCEPTION 'La clase de un accesorio referenciado es inmutable; cree otro accesorio';
+    END IF;
+    IF NEW.clase='CARGO_ESPECIAL' AND EXISTS (
+      SELECT 1 FROM public.catalogo_configuracion_accesorios ca
+      WHERE ca.accesorio_id=NEW.id AND ca.tratamiento<>'OBLIGATORIO'
+    ) THEN
+      RAISE EXCEPTION 'Un cargo especial existente debe tener todas sus reglas como obligatorias';
+    END IF;
+  END IF;
   IF TG_OP='DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END $$;
@@ -345,8 +416,8 @@ BEGIN
   INSERT INTO public.cotizaciones(unidad_id,cliente_id,creada_por,clave_idempotencia) VALUES(p_unidad_id,p_cliente_id,v_actor,p_clave_idempotencia) ON CONFLICT (clave_idempotencia) DO NOTHING RETURNING id,folio INTO v_cot,v_folio;
   IF v_cot IS NULL THEN
     SELECT * INTO v_existing FROM public.cotizaciones WHERE clave_idempotencia=p_clave_idempotencia;
-    SELECT id INTO v_rev FROM public.cotizacion_revisiones WHERE cotizacion_id=v_existing.id AND numero_revision=1;
-    IF v_existing.unidad_id<>p_unidad_id OR v_existing.cliente_id<>p_cliente_id OR NOT EXISTS(SELECT 1 FROM public.cotizacion_revisiones WHERE id=v_rev AND modelo_catalogo_id=p_modelo_id AND configuracion_id=p_configuracion_id AND vigencia_dias=p_vigencia_dias) THEN RAISE EXCEPTION 'Clave de idempotencia reutilizada con datos distintos'; END IF;
+    SELECT r.id INTO v_rev FROM public.cotizacion_revisiones r WHERE r.cotizacion_id=v_existing.id AND r.numero_revision=1;
+    IF v_existing.unidad_id<>p_unidad_id OR v_existing.cliente_id<>p_cliente_id OR NOT EXISTS(SELECT 1 FROM public.cotizacion_revisiones r WHERE r.id=v_rev AND r.modelo_catalogo_id=p_modelo_id AND r.configuracion_id=p_configuracion_id AND r.vigencia_dias=p_vigencia_dias) THEN RAISE EXCEPTION 'Clave de idempotencia reutilizada con datos distintos'; END IF;
     RETURN QUERY SELECT v_existing.id,v_rev,'COT-'||CASE WHEN length(v_existing.folio::text)<6 THEN lpad(v_existing.folio::text,6,'0') ELSE v_existing.folio::text END; RETURN;
   END IF;
   INSERT INTO public.cotizacion_revisiones(cotizacion_id,numero_revision,cliente_nombre_snapshot,numero_serie_snapshot,marca_snapshot,modelo_snapshot,anio_snapshot,modelo_catalogo_id,configuracion_id,vigencia_dias,creada_por)
@@ -375,7 +446,7 @@ BEGIN
   v_now:=clock_timestamp();
   IF EXISTS (SELECT 1 FROM public.cotizaciones q WHERE q.id=v_rev.cotizacion_id AND q.cancelada_en IS NOT NULL) THEN RAISE EXCEPTION 'Cotización cancelada'; END IF;
   IF (SELECT count(*) FROM jsonb_array_elements(p_accesorios)) <> (SELECT count(DISTINCT x.id) FROM jsonb_to_recordset(p_accesorios) AS x(id uuid)) THEN RAISE EXCEPTION 'Accesorios duplicados'; END IF;
-  SELECT c.* INTO v_cfg FROM public.catalogo_configuraciones c WHERE c.id=v_rev.configuracion_id AND c.activo;
+  SELECT c.* INTO v_cfg FROM public.catalogo_configuraciones c WHERE c.id=v_rev.configuracion_id AND c.activo FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Configuración inactiva'; END IF;
   SELECT m.familia_id INTO v_familia FROM public.catalogo_modelos_vehiculo m WHERE m.id=v_rev.modelo_catalogo_id AND m.activo;
   IF v_familia IS DISTINCT FROM v_cfg.familia_id THEN RAISE EXCEPTION 'Familia del modelo no coincide'; END IF;
@@ -391,7 +462,7 @@ BEGIN
   -- Una regla específica de modelo reemplaza la regla genérica para el mismo accesorio.
   FOR v_acc IN
     SELECT ca.*, a.nombre, a.clase, a.permite_precio_manual, a.tasa_iva_manual,
-           (ca.tratamiento IN ('INCLUIDO','OBLIGATORIO') OR EXISTS(
+           (a.clase='CARGO_ESPECIAL' OR ca.tratamiento IN ('INCLUIDO','OBLIGATORIO') OR EXISTS(
              SELECT 1 FROM jsonb_to_recordset(p_accesorios) AS x(id uuid) WHERE x.id=ca.accesorio_id)) AS seleccionado,
            (SELECT j.value FROM jsonb_array_elements(p_accesorios) AS j(value) WHERE j.value->>'id'=ca.accesorio_id::text LIMIT 1) AS input_row
     FROM public.catalogo_configuracion_accesorios ca JOIN public.catalogo_accesorios a ON a.id=ca.accesorio_id AND a.activo
@@ -401,7 +472,7 @@ BEGIN
   LOOP
     IF NOT v_acc.seleccionado THEN CONTINUE; END IF;
     v_manual:=false; v_reason:=NULL; v_input:=NULL; v_tarifa_acc:=NULL;
-    IF v_acc.tratamiento='INCLUIDO' THEN v_qty:=v_acc.cantidad; v_unit:=0; v_rate:=0; v_gross:=0; v_net:=0; v_tax:=0;
+    IF v_acc.tratamiento='INCLUIDO' AND v_acc.clase<>'CARGO_ESPECIAL' THEN v_qty:=v_acc.cantidad; v_unit:=0; v_rate:=0; v_gross:=0; v_net:=0; v_tax:=0;
     ELSE
       SELECT t.* INTO v_tarifa_acc FROM public.catalogo_tarifas_accesorio t WHERE t.configuracion_accesorio_id=v_acc.id AND t.vigente_desde<=v_now ORDER BY t.vigente_desde DESC LIMIT 1;
       v_input:=v_acc.input_row; v_manual:=coalesce(v_input ? 'precio_unitario_bruto',false); v_reason:=nullif(btrim(v_input->>'motivo'),'');
@@ -444,7 +515,7 @@ BEGIN
   IF NOT FOUND OR v_rev.estado<>'BORRADOR' OR v_rev.version_borrador<>p_version_esperada THEN RAISE EXCEPTION 'Borrador inexistente, obsoleto o no editable' USING ERRCODE='40001'; END IF;
   v_now:=clock_timestamp();
   IF EXISTS(SELECT 1 FROM public.cotizaciones q WHERE q.id=v_rev.cotizacion_id AND q.cancelada_en IS NOT NULL) THEN RAISE EXCEPTION 'Cotización cancelada'; END IF;
-  SELECT c.* INTO v_cfg FROM public.catalogo_configuraciones c WHERE c.id=v_rev.configuracion_id AND c.activo;
+  SELECT c.* INTO v_cfg FROM public.catalogo_configuraciones c WHERE c.id=v_rev.configuracion_id AND c.activo FOR SHARE;
   SELECT m.familia_id INTO v_familia FROM public.catalogo_modelos_vehiculo m WHERE m.id=v_rev.modelo_catalogo_id AND m.activo;
   IF v_familia IS DISTINCT FROM v_cfg.familia_id THEN RAISE EXCEPTION 'Familia/modelo incompatible'; END IF;
   SELECT r.* INTO v_rule FROM public.catalogo_reglas_modelo r WHERE r.modelo_id=v_rev.modelo_catalogo_id AND r.tipo_carroceria_id=v_cfg.tipo_carroceria_id AND r.vigente_desde<=v_now AND (r.vigente_hasta IS NULL OR r.vigente_hasta>v_now) ORDER BY r.vigente_desde DESC LIMIT 1;
@@ -456,7 +527,40 @@ BEGIN
   SELECT t.id INTO v_tariff FROM public.catalogo_tarifas_fabricacion t WHERE t.configuracion_id=v_cfg.id AND t.vigente_desde<=v_now ORDER BY t.vigente_desde DESC LIMIT 1;
   IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM public.catalogo_tarifas_fabricacion t WHERE t.id=v_tariff AND t.estado='CON_PRECIO') THEN RAISE EXCEPTION 'Tarifa base no disponible'; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.cotizacion_conceptos c WHERE c.revision_id=v_rev.id AND c.tipo='CARROCERIA' AND c.tarifa_fabricacion_id=v_tariff) THEN RAISE EXCEPTION 'El borrador debe guardarse con la tarifa vigente antes de emitir'; END IF;
-  IF EXISTS(SELECT 1 FROM public.catalogo_configuracion_accesorios ca WHERE ca.configuracion_id=v_cfg.id AND ca.activo AND ca.tratamiento IN ('INCLUIDO','OBLIGATORIO') AND (ca.modelo_id=v_rev.modelo_catalogo_id OR ca.modelo_id IS NULL) AND NOT (ca.modelo_id IS NULL AND EXISTS(SELECT 1 FROM public.catalogo_configuracion_accesorios cx WHERE cx.configuracion_id=ca.configuracion_id AND cx.modelo_id=v_rev.modelo_catalogo_id AND cx.accesorio_id=ca.accesorio_id AND cx.activo)) AND NOT EXISTS(SELECT 1 FROM public.cotizacion_conceptos cc WHERE cc.revision_id=v_rev.id AND cc.accesorio_id=ca.accesorio_id)) THEN RAISE EXCEPTION 'Falta un accesorio incluido u obligatorio'; END IF;
+  IF EXISTS(
+    SELECT 1 FROM public.catalogo_configuracion_accesorios ca
+    JOIN public.catalogo_accesorios a ON a.id=ca.accesorio_id AND a.activo
+    WHERE ca.configuracion_id=v_cfg.id AND ca.activo
+      AND (ca.tratamiento IN ('INCLUIDO','OBLIGATORIO') OR a.clase='CARGO_ESPECIAL')
+      AND (ca.modelo_id=v_rev.modelo_catalogo_id OR ca.modelo_id IS NULL)
+      AND NOT (ca.modelo_id IS NULL AND EXISTS(
+        SELECT 1 FROM public.catalogo_configuracion_accesorios cx
+        WHERE cx.configuracion_id=ca.configuracion_id AND cx.modelo_id=v_rev.modelo_catalogo_id
+          AND cx.accesorio_id=ca.accesorio_id AND cx.activo
+      ))
+      AND NOT EXISTS(
+        SELECT 1 FROM public.cotizacion_conceptos cc
+        WHERE cc.revision_id=v_rev.id AND cc.accesorio_id=ca.accesorio_id
+      )
+  ) THEN RAISE EXCEPTION 'Falta un accesorio incluido u obligatorio'; END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.cotizacion_conceptos cc
+    WHERE cc.revision_id=v_rev.id AND cc.tipo='CARGO_ESPECIAL'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.catalogo_configuracion_accesorios ca
+        JOIN public.catalogo_accesorios a ON a.id=ca.accesorio_id AND a.activo
+        WHERE ca.configuracion_id=v_cfg.id AND ca.accesorio_id=cc.accesorio_id
+          AND ca.activo AND ca.tratamiento='OBLIGATORIO' AND a.clase='CARGO_ESPECIAL'
+          AND (ca.modelo_id=v_rev.modelo_catalogo_id OR ca.modelo_id IS NULL)
+          AND NOT (ca.modelo_id IS NULL AND EXISTS (
+            SELECT 1 FROM public.catalogo_configuracion_accesorios specific
+            WHERE specific.configuracion_id=ca.configuracion_id
+              AND specific.modelo_id=v_rev.modelo_catalogo_id
+              AND specific.accesorio_id=ca.accesorio_id AND specific.activo
+          ))
+      )
+  ) THEN RAISE EXCEPTION 'El cargo especial guardado ya no aplica a la configuración/modelo'; END IF;
   IF EXISTS(
     SELECT 1 FROM public.cotizacion_conceptos c
     LEFT JOIN public.catalogo_tarifas_accesorio ta ON ta.id=c.tarifa_accesorio_id
@@ -633,4 +737,3 @@ ON CONFLICT DO NOTHING;
 -- No se insertan tarifas ni valores comerciales. Los grants a service_role permiten que
 -- el backend opere; la autorización por rol de aplicación debe validarse en cada función.
 COMMIT;
-
