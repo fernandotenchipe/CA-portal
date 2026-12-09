@@ -38,7 +38,7 @@ type BusinessRoute =
   | { resource: "documento_servicios"; action: "get" | "replace"; id: string; permission: string };
 
 type CommercialRoute =
-  | { resource: "catalogo"; action: "get" | "history" | "create_family" | "create_model" | "create_body" | "create_configuration" | "set_configuration_active" | "create_rule" | "create_accessory" | "assign_accessory" | "create_base_tariff" | "create_accessory_tariff"; id?: string; permission: string }
+  | { resource: "catalogo"; action: "get" | "history" | "create_family" | "update_family" | "create_model" | "update_model" | "create_body" | "update_body" | "create_configuration" | "set_configuration_active" | "set_entity_active" | "create_rule" | "create_accessory" | "update_accessory" | "assign_accessory" | "update_accessory_assignment" | "create_base_tariff" | "create_accessory_tariff"; id?: string; entity?: "family" | "model" | "body" | "accessory" | "assignment"; permission: string }
   | { resource: "cotizaciones"; action: "list" | "get" | "create" | "draft" | "new_revision" | "emit" | "accept" | "reject" | "cancel"; id?: string; revisionId?: string; permission: string };
 
 type ResolvedBusinessRoute = BusinessRoute | CommercialRoute;
@@ -80,6 +80,19 @@ function resolveBusinessRoute(segments: string[], method: string): ResolvedBusin
       if (id === "accesorios") return { resource, action: "create_accessory", permission: administer };
       if (id === "tarifas-fabricacion") return { resource, action: "create_base_tariff", permission: prices };
       if (id === "tarifas-accesorios") return { resource, action: "create_accessory_tariff", permission: prices };
+    }
+    if (segments.length === 4 && verb === "PATCH") {
+      const editActions = {
+        familias: "update_family", modelos: "update_model", "tipos-carroceria": "update_body",
+        accesorios: "update_accessory", "asignaciones-accesorios": "update_accessory_assignment",
+      } as const;
+      const action = editActions[id as keyof typeof editActions];
+      if (action) return { resource, action, id: segments[3], permission: administer };
+    }
+    if (segments.length === 5 && segments[4] === "estado" && verb === "PATCH") {
+      const activeEntities = { familias: "family", modelos: "model", "tipos-carroceria": "body", accesorios: "accessory", "asignaciones-accesorios": "assignment" } as const;
+      const entity = activeEntities[id as keyof typeof activeEntities];
+      if (entity) return { resource, action: "set_entity_active", id: segments[3], entity, permission: administer };
     }
     if (segments.length === 5 && id === "configuraciones" && segments[4] === "estado" && verb === "PATCH") return { resource, action: "set_configuration_active", id: nested, permission: administer };
     if (segments.length === 5 && id === "configuraciones" && segments[4] === "accesorios" && verb === "POST") return { resource, action: "assign_accessory", id: nested, permission: administer };
@@ -262,31 +275,37 @@ async function dispatchBusinessRoute(
   }
 
   if (route.resource === "catalogo") {
-    if (route.action === "get") { sendJson(response, 200, { data: await comercial.getCatalog() }); return; }
+    if (route.action === "get") { const includeInactive = url.searchParams.get("incluir_inactivos") === "1"; if (includeInactive && !user.permisos.includes(businessPermissions.catalogo.administrar)) throw new HttpError(403, "Solo Administración puede consultar registros inactivos del catálogo.", "forbidden"); sendJson(response, 200, { data: await comercial.getCatalog(includeInactive) }); return; }
     if (route.action === "history") { sendJson(response, 200, { data: await comercial.listPriceHistory() }); return; }
     if (route.action === "create_family") { sendJson(response, 201, { data: await comercial.createFamily(await readJsonBody(request), user) }); return; }
+    if (route.action === "update_family") { const result = await comercial.updateFamily(validateUuid(route.id ?? "", "familia_id"), await readJsonBody(request), user); if (!result) throw new HttpError(404, "No existe la familia indicada.", "catalog_family_not_found"); sendJson(response, 200, { data: result }); return; }
     if (route.action === "create_model") { sendJson(response, 201, { data: await comercial.createModel(await readJsonBody(request), user) }); return; }
+    if (route.action === "update_model") { const result = await comercial.updateModel(validateUuid(route.id ?? "", "modelo_id"), await readJsonBody(request), user); if (!result) throw new HttpError(404, "No existe el modelo indicado.", "catalog_model_not_found"); sendJson(response, 200, { data: result }); return; }
     if (route.action === "create_body") { sendJson(response, 201, { data: await comercial.createBody(await readJsonBody(request), user) }); return; }
+    if (route.action === "update_body") { const result = await comercial.updateBody(validateUuid(route.id ?? "", "tipo_carroceria_id"), await readJsonBody(request), user); if (!result) throw new HttpError(404, "No existe el tipo de carrocería indicado.", "catalog_body_not_found"); sendJson(response, 200, { data: result }); return; }
     if (route.action === "create_configuration") { sendJson(response, 201, { data: await comercial.createConfiguration(await readJsonBody(request), user) }); return; }
     if (route.action === "create_rule") { sendJson(response, 201, { data: await comercial.createModelRule(await readJsonBody(request), user) }); return; }
     if (route.action === "create_accessory") { sendJson(response, 201, { data: await comercial.createAccessory(await readJsonBody(request), user) }); return; }
+    if (route.action === "update_accessory") { const result = await comercial.updateAccessory(validateUuid(route.id ?? "", "accesorio_id"), await readJsonBody(request), user); if (!result) throw new HttpError(404, "No existe el accesorio indicado.", "catalog_accessory_not_found"); sendJson(response, 200, { data: result }); return; }
     if (route.action === "create_base_tariff") { sendJson(response, 201, { data: await comercial.createBaseTariff(await readJsonBody(request), user) }); return; }
     if (route.action === "create_accessory_tariff") { sendJson(response, 201, { data: await comercial.createAccessoryTariff(await readJsonBody(request), user) }); return; }
     if (route.action === "assign_accessory") { const body = await readJsonBody(request); if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "El cuerpo debe ser un objeto JSON.", "invalid_body"); sendJson(response, 201, { data: await comercial.assignAccessory({ ...(body as Record<string, unknown>), configuracion_id: validateUuid(route.id ?? "", "configuracion_id") }, user) }); return; }
+    if (route.action === "update_accessory_assignment") { const result = await comercial.updateAccessoryAssignment(validateUuid(route.id ?? "", "asignacion_id"), await readJsonBody(request), user); if (!result) throw new HttpError(404, "No existe la asignación indicada.", "accessory_assignment_not_found"); sendJson(response, 200, { data: result }); return; }
+    if (route.action === "set_entity_active") { const body = await readJsonBody(request); if (!body || typeof body !== "object" || typeof (body as Record<string, unknown>).activo !== "boolean" || !route.entity) throw new HttpError(422, "activo debe ser booleano.", "invalid_field"); const result = await comercial.setEntityActive(route.entity, validateUuid(route.id ?? "", "registro_id"), (body as { activo: boolean }).activo, user); if (!result) throw new HttpError(404, "No existe el registro indicado.", "catalog_record_not_found"); sendJson(response, 200, { data: result }); return; }
     if (route.action === "set_configuration_active") { const body = await readJsonBody(request); if (!body || typeof body !== "object" || typeof (body as Record<string, unknown>).activo !== "boolean") throw new HttpError(422, "activo debe ser booleano.", "invalid_field"); const result = await comercial.setConfigurationActive(validateUuid(route.id ?? "", "configuracion_id"), (body as { activo: boolean }).activo, user); if (!result) throw new HttpError(404, "No existe la configuración indicada.", "configuration_not_found"); sendJson(response, 200, { data: result }); return; }
   }
   if (route.resource === "cotizaciones") {
-    if (route.action === "list") { sendJson(response, 200, await comercial.listQuotes(parseQuoteListQuery(url.searchParams))); return; }
+    if (route.action === "list") { const includeQa = user.rol.codigo === "ADMINISTRACION" && user.permisos.includes("catalogo.administrar"); sendJson(response, 200, await comercial.listQuotes({ ...parseQuoteListQuery(url.searchParams), includeQa })); return; }
     if (route.action === "create") { sendJson(response, 201, { data: await comercial.createQuote(await readJsonBody(request), user) }); return; }
     const quoteId = validateUuid(route.id ?? "", "cotizacion_id");
-    if (route.action === "get") { const result = await comercial.getQuote(quoteId); if (!result) throw new HttpError(404, "No existe la cotización indicada.", "quote_not_found"); sendJson(response, 200, { data: result }); return; }
-    if (route.action === "cancel") { await comercial.cancelQuote(quoteId, await readJsonBody(request), user); sendJson(response, 200, { data: await comercial.getQuote(quoteId) }); return; }
+    if (route.action === "get") { const includeQa = user.rol.codigo === "ADMINISTRACION" && user.permisos.includes("catalogo.administrar"); const result = await comercial.getQuote(quoteId, includeQa); if (!result) throw new HttpError(404, "No existe la cotización indicada.", "quote_not_found"); sendJson(response, 200, { data: result }); return; }
+    if (route.action === "cancel") { await comercial.cancelQuote(quoteId, await readJsonBody(request), user); const includeQa = user.rol.codigo === "ADMINISTRACION" && user.permisos.includes("catalogo.administrar"); sendJson(response, 200, { data: await comercial.getQuote(quoteId, includeQa) }); return; }
     if (route.action === "new_revision") { sendJson(response, 201, { data: await comercial.createRevision(quoteId, user) }); return; }
     const revisionId = validateUuid(route.revisionId ?? "", "revision_id");
     if (route.action === "draft") { sendJson(response, 200, { data: await comercial.saveDraft(quoteId, revisionId, await readJsonBody(request), user) }); return; }
     if (route.action === "emit") { const body = await readJsonBody(request) as Record<string, unknown>; if (!Number.isInteger(body?.version_borrador)) throw new HttpError(422, "version_borrador es obligatorio.", "invalid_field"); sendJson(response, 200, { data: await comercial.emitQuote(quoteId, revisionId, body.version_borrador as number, user) }); return; }
     if (route.action === "accept") { sendJson(response, 200, { data: await comercial.acceptQuote(quoteId, revisionId, await readOptionalJsonBody(request), user) }); return; }
-    if (route.action === "reject") { await comercial.rejectQuote(quoteId, revisionId, await readJsonBody(request), user); sendJson(response, 200, { data: await comercial.getQuote(quoteId) }); return; }
+    if (route.action === "reject") { await comercial.rejectQuote(quoteId, revisionId, await readJsonBody(request), user); const includeQa = user.rol.codigo === "ADMINISTRACION" && user.permisos.includes("catalogo.administrar"); sendJson(response, 200, { data: await comercial.getQuote(quoteId, includeQa) }); return; }
   }
   if (route.resource === "catalogo" || route.resource === "cotizaciones") throw new HttpError(405, "Operación comercial no permitida.", "method_not_allowed");
 

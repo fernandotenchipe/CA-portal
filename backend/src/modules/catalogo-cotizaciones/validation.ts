@@ -103,15 +103,18 @@ export function validateAccessoryAssignment(value: unknown) {
 }
 
 export function validateBaseTariff(value: unknown) {
-  const input = object(value); keys(input, ["configuracion_id", "vigente_desde", "estado", "base_bruta", "modalidad", "tasa_iva", "motivo"]);
-  const date = text(input.vigente_desde, "vigente_desde", 40);
-  if (!Number.isFinite(Date.parse(date))) throw new HttpError(422, "vigente_desde debe ser fecha ISO válida.", "invalid_field");
+  const input = object(value); keys(input, ["configuracion_id", "vigente_desde", "modo_vigencia", "estado", "base_bruta", "modalidad", "tasa_iva", "motivo"]);
+  const mode = input.modo_vigencia ?? "PROGRAMADA";
+  if (mode !== "INMEDIATA" && mode !== "PROGRAMADA") throw new HttpError(422, "modo_vigencia no es válido.", "invalid_field");
+  const date = mode === "PROGRAMADA" ? text(input.vigente_desde, "vigente_desde", 40) : null;
+  if (date !== null && !Number.isFinite(Date.parse(date))) throw new HttpError(422, "vigente_desde debe ser fecha ISO válida.", "invalid_field");
+  if (date !== null && Date.parse(date) <= Date.now()) throw new HttpError(422, "La fecha de vigencia programada debe ser futura.", "invalid_tariff_effective_at");
   const estado = input.estado;
   if (estado !== "CON_PRECIO" && estado !== "SIN_PRECIO" && estado !== "RETIRADA") throw new HttpError(422, "estado de tarifa no es válido.", "invalid_field");
   const modalidad = input.modalidad;
   if (modalidad !== null && modalidad !== undefined && modalidad !== "FIJO" && modalidad !== "PIEZA" && modalidad !== "PIE_LINEAL") throw new HttpError(422, "modalidad no es válida.", "invalid_field");
   return {
-    configuracion_id: validateUuid(String(input.configuracion_id ?? ""), "configuracion_id"), vigente_desde: date,
+    configuracion_id: validateUuid(String(input.configuracion_id ?? ""), "configuracion_id"), modo_vigencia: mode, vigente_desde: date,
     estado, base_bruta: number(input.base_bruta, "base_bruta", 0, 100000000, estado !== "CON_PRECIO"),
     modalidad: modalidad ?? null, tasa_iva: number(input.tasa_iva, "tasa_iva", 0, 1, estado !== "CON_PRECIO"),
     motivo: text(input.motivo, "motivo", 500),
@@ -119,14 +122,17 @@ export function validateBaseTariff(value: unknown) {
 }
 
 export function validateAccessoryTariff(value: unknown) {
-  const input = object(value); keys(input, ["configuracion_accesorio_id", "vigente_desde", "estado", "precio_bruto", "tasa_iva", "motivo"]);
-  const date = text(input.vigente_desde, "vigente_desde", 40);
-  if (!Number.isFinite(Date.parse(date))) throw new HttpError(422, "vigente_desde debe ser fecha ISO válida.", "invalid_field");
+  const input = object(value); keys(input, ["configuracion_accesorio_id", "vigente_desde", "modo_vigencia", "estado", "precio_bruto", "tasa_iva", "motivo"]);
+  const mode = input.modo_vigencia ?? "PROGRAMADA";
+  if (mode !== "INMEDIATA" && mode !== "PROGRAMADA") throw new HttpError(422, "modo_vigencia no es válido.", "invalid_field");
+  const date = mode === "PROGRAMADA" ? text(input.vigente_desde, "vigente_desde", 40) : null;
+  if (date !== null && !Number.isFinite(Date.parse(date))) throw new HttpError(422, "vigente_desde debe ser fecha ISO válida.", "invalid_field");
+  if (date !== null && Date.parse(date) <= Date.now()) throw new HttpError(422, "La fecha de vigencia programada debe ser futura.", "invalid_tariff_effective_at");
   const estado = input.estado;
   if (estado !== "CON_PRECIO" && estado !== "SIN_PRECIO" && estado !== "RETIRADA") throw new HttpError(422, "estado de tarifa no es válido.", "invalid_field");
   return {
     configuracion_accesorio_id: validateUuid(String(input.configuracion_accesorio_id ?? ""), "configuracion_accesorio_id"),
-    vigente_desde: date, estado, precio_bruto: number(input.precio_bruto, "precio_bruto", 0, 100000000, estado !== "CON_PRECIO"),
+    modo_vigencia: mode, vigente_desde: date, estado, precio_bruto: number(input.precio_bruto, "precio_bruto", 0, 100000000, estado !== "CON_PRECIO"),
     tasa_iva: number(input.tasa_iva, "tasa_iva", 0, 1, estado !== "CON_PRECIO"), motivo: text(input.motivo, "motivo", 500),
   };
 }

@@ -4,12 +4,16 @@ El backend valida el permiso de cada ruta y ejecuta escrituras comerciales dentr
 
 ## Catálogo
 
-- `GET /api/catalogo`: familias, modelos, tipos de carrocería, configuraciones, accesorios asociados, reglas técnicas y tarifa vigente. Los registros sintéticos QA se excluyen.
+- `GET /api/catalogo`: familias, modelos, tipos de carrocería, configuraciones, catálogo y asignaciones de accesorios, reglas técnicas y tarifa vigente. Los registros sintéticos QA se excluyen. `?incluir_inactivos=1` está reservado a Administración; Ventas solo recibe registros activos.
 - `GET /api/catalogo/historial-precios`: historial comercial de tarifas, sin registros QA.
 - `POST /api/catalogo/familias`, `/modelos`, `/tipos-carroceria`, `/configuraciones`, `/reglas-modelo`, `/accesorios`: Administración, `catalogo.administrar`.
 - `POST /api/catalogo/configuraciones/{id}/accesorios`: Administración, `catalogo.administrar`.
 - `PATCH /api/catalogo/configuraciones/{id}/estado`: Administración, `catalogo.administrar`.
+- `PATCH /api/catalogo/familias/{id}`, `/modelos/{id}`, `/tipos-carroceria/{id}`, `/accesorios/{id}` y `/asignaciones-accesorios/{id}`: Administración, `catalogo.administrar`. La base de datos continúa aplicando sus protecciones de historial y relaciones.
+- `PATCH /api/catalogo/{familias|modelos|tipos-carroceria|accesorios|asignaciones-accesorios}/{id}/estado`: Administración, `catalogo.administrar`.
 - `POST /api/catalogo/tarifas-fabricacion` y `/tarifas-accesorios`: Administración, `catalogo.tarifas_modificar`. Cada tarifa nueva conserva la anterior y requiere motivo.
+- Las reglas técnicas y las tarifas son append-only; una corrección agrega una nueva regla o tarifa vigente, y el historial existente permanece inmutable.
+- La geometría de configuraciones es inmutable en el esquema existente; se registra una configuración corregida y se desactiva la anterior. Su estado sí puede cambiarse.
 
 Los montos son brutos e incluyen IVA de acuerdo con la tasa capturada por Administración. No se precargan importes ni tasas fiscales comerciales.
 

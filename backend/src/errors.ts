@@ -34,6 +34,12 @@ export function publicDatabaseError(error: unknown): HttpError {
     return new HttpError(422, "Los datos no cumplen las reglas del esquema.", "constraint_violation");
   }
   if (databaseError?.code === "P0001") {
+    if (databaseMessage.includes("No hay regla explícita vigente de compatibilidad")) {
+      return new HttpError(409, "No existe una regla técnica vigente que autorice este modelo y tipo de carrocería. Solicita a Administración revisar la compatibilidad en el catálogo.", "model_compatibility_rule_missing");
+    }
+    if (databaseMessage.includes("Vigencia futura y motivo son obligatorios")) {
+      return new HttpError(422, "La fecha de vigencia debe ser futura y el motivo es obligatorio.", "invalid_tariff_effective_at");
+    }
     if (databaseMessage.includes("No se cambia el camion mientras exista una Orden")) {
       return new HttpError(409, "No se puede cambiar la unidad porque tiene una Orden de Fabricación vinculada.", "unit_linked_to_fabrication");
     }
