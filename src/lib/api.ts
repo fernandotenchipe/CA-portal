@@ -285,21 +285,19 @@ export type UpdateUnidadPayload = Partial<Omit<CreateUnidadPayload, "cliente_id"
 
 async function writeUnidad<T extends Unidad>({
   path,
-  method,
   accessToken,
   payload,
   signal,
 }: {
   path: string;
-  method: "POST" | "PATCH";
   accessToken: string;
-  payload: CreateUnidadPayload | UpdateUnidadPayload;
+  payload: UpdateUnidadPayload;
   signal?: AbortSignal;
 }): Promise<Unidad> {
   let response: Response;
   try {
     response = await fetch(`/backend-api${path}`, {
-      method,
+      method: "PATCH",
       cache: "no-store",
       headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -311,9 +309,7 @@ async function writeUnidad<T extends Unidad>({
 
   if (!response.ok) {
     throw await responseError(response, {
-      forbiddenMessage: method === "POST"
-        ? "Tu cuenta no tiene permiso para registrar unidades."
-        : "Tu cuenta no tiene permiso para editar unidades.",
+      forbiddenMessage: "Tu cuenta no tiene permiso para editar unidades.",
       notFoundMessage: "La unidad o el cliente ya no existe o dejó de estar disponible.",
     });
   }
@@ -327,18 +323,6 @@ async function writeUnidad<T extends Unidad>({
   }
 }
 
-export function createUnidad({
-  accessToken,
-  payload,
-  signal,
-}: {
-  accessToken: string;
-  payload: CreateUnidadPayload;
-  signal?: AbortSignal;
-}): Promise<Unidad> {
-  return writeUnidad({ path: "/unidades", method: "POST", accessToken, payload, signal });
-}
-
 export function updateUnidad({
   accessToken,
   unidadId,
@@ -350,7 +334,7 @@ export function updateUnidad({
   payload: UpdateUnidadPayload;
   signal?: AbortSignal;
 }): Promise<Unidad> {
-  return writeUnidad({ path: `/unidades/${encodeURIComponent(unidadId)}`, method: "PATCH", accessToken, payload, signal });
+  return writeUnidad({ path: `/unidades/${encodeURIComponent(unidadId)}`, accessToken, payload, signal });
 }
 
 async function authenticatedGet<T>(
@@ -443,49 +427,6 @@ export interface CreateClientePayload {
 }
 
 export type UpdateClientePayload = Partial<CreateClientePayload>;
-
-export async function createCliente({
-  accessToken,
-  payload,
-  signal,
-}: {
-  accessToken: string;
-  payload: CreateClientePayload;
-  signal?: AbortSignal;
-}): Promise<Cliente> {
-  let response: Response;
-  try {
-    response = await fetch("/backend-api/clientes", {
-      method: "POST",
-      cache: "no-store",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal,
-    });
-  } catch {
-    throw new ApiError(
-      "No se pudo conectar con el backend. No fue posible confirmar el registro; revisa el directorio antes de volver a enviarlo.",
-      0,
-    );
-  }
-
-  if (!response.ok) {
-    throw await responseError(response, {
-      forbiddenMessage: "Tu cuenta no tiene permiso para registrar clientes.",
-    });
-  }
-
-  try {
-    const result = await response.json() as { data?: Cliente };
-    if (!result.data?.id) throw new Error("Missing created client");
-    return result.data;
-  } catch {
-    throw new ApiError("El backend respondió, pero no se pudo confirmar el cliente registrado.", response.status);
-  }
-}
 
 export async function updateCliente({
   accessToken,

@@ -252,7 +252,7 @@ export function ClientesList({ embedded = false }: { embedded?: boolean }) {
           </nav>
         )}
       </section>
-      {formOpen && editingCliente && <ClienteForm key={editingCliente.id} cliente={editingCliente} mode="edit" onCancel={() => setFormOpen(false)} onSaved={handleSaved} />}
+      {formOpen && editingCliente && <ClienteForm key={editingCliente.id} cliente={editingCliente} onCancel={() => setFormOpen(false)} onSaved={handleSaved} />}
     </>
   );
 }

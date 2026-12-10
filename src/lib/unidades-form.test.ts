@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { ApiError, createUnidad, getClientes, getUnidades, updateUnidad, type Unidad } from "./api.ts";
+import { ApiError, getClientes, getUnidades, updateUnidad, type Unidad } from "./api.ts";
 import { canConsultUnidades, canCreateUnidad, canEditUnidad, createSubmissionGuard, emptyUnidadDraft, mapUnidadError, normalizeSerial, preventSerialPaste, preventSerialPasteShortcut, toCreateUnidadPayload, toUpdateUnidadPayload, unidadToDraft, validateUnidadDraft } from "./unidades-form.ts";
 
 const originalFetch = globalThis.fetch;
@@ -117,30 +117,23 @@ test("búsqueda del selector de cliente consulta registros reales por nombre o R
   assert.equal(new URL(requestedUrl, "http://localhost").searchParams.get("q"), "Taller Norte");
 });
 
-test("create y patch usan métodos y rutas correctos con payload permitido", async () => {
+test("la edición de un vehículo usa únicamente PATCH y conserva el cliente asociado", async () => {
   const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
   globalThis.fetch = async (input, init) => {
     calls.push({ url: String(input), method: String(init?.method), body: JSON.parse(String(init?.body)) as Record<string, unknown> });
     return Response.json({ data: unidad });
   };
-  await createUnidad({ accessToken: "token", payload: { cliente_id: "c1", numero_serie: "S1", numero_serie_confirmacion: "S1", marca: null, modelo: null, anio: null, placas: null, activo: true } });
   await updateUnidad({ accessToken: "token", unidadId: "id/encoded", payload: { modelo: "Nuevo", numero_serie: "S2", numero_serie_confirmacion: "S2" } });
-  assert.equal(calls[0].url, "/backend-api/unidades");
-  assert.equal(calls[0].method, "POST");
-  assert.equal(calls[1].url, "/backend-api/unidades/id%2Fencoded");
-  assert.equal(calls[1].method, "PATCH");
-  assert.equal("cliente_id" in calls[1].body, false);
+  assert.equal(calls[0].url, "/backend-api/unidades/id%2Fencoded");
+  assert.equal(calls[0].method, "PATCH");
+  assert.equal("cliente_id" in calls[0].body, false);
 });
 
-test("estados HTTP 400, 401, 403, 404, 409 y 503 se traducen", async () => {
-  for (const [status, code, message] of [[400, "bad_request", "error backend"], [401, "unauthorized", "sesión venció"], [403, "forbidden", "permiso"], [404, "not_found", "cliente seleccionado"], [409, "duplicate_serial", "registrado"], [503, "unavailable", "backend"]] as const) {
-    globalThis.fetch = async () => new Response(JSON.stringify({ error: "error backend", code }), { status, headers: { "Content-Type": "application/json" } });
-    await assert.rejects(() => createUnidad({ accessToken: "token", payload: { cliente_id: "c1", numero_serie: "S1", numero_serie_confirmacion: "S1", marca: null, modelo: null, anio: null, placas: null, activo: true } }), (error: unknown) => {
-      assert.ok(error instanceof ApiError);
-      assert.equal(error.status, status);
-      assert.match(mapUnidadError(error, "create").message.toLowerCase(), new RegExp(message));
-      return true;
-    });
+test("errores HTTP de edición se traducen en mensajes legibles", () => {
+  for (const [status, code, message] of [[400, "bad_request", "error backend"], [401, "unauthorized", "sesión venció"], [403, "forbidden", "permiso"], [404, "not_found", "unidad ya no existe"], [409, "duplicate_serial", "registrado"], [503, "unavailable", "backend"]] as const) {
+    const mapped = mapUnidadError(new ApiError("error backend", status, code), "edit");
+    assert.equal(mapped.status, status);
+    assert.match(mapped.message.toLowerCase(), new RegExp(message));
   }
 });
 

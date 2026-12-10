@@ -2,16 +2,13 @@
 
 import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import { useRouter } from "next/navigation";
-import { ApiError, createCliente, updateCliente, type Cliente, type CreateClientePayload, type UpdateClientePayload } from "@/lib/api";
+import { ApiError, updateCliente, type Cliente, type UpdateClientePayload } from "@/lib/api";
 import {
   cancelClienteForm,
-  createAndNotify,
   createSubmissionGuard,
   clienteToDraft,
-  emptyClienteDraft,
   mapClienteCreateError,
   toUpdateClientePayload,
-  toCreateClientePayload,
   updateAndNotify,
   validateClienteDraft,
   type ClienteDraft,
@@ -23,8 +20,7 @@ import { usePortalAuth } from "@/components/portal-auth";
 import { Icon } from "@/components/icon";
 
 interface ClienteFormProps {
-  mode: "create" | "edit";
-  cliente?: Cliente;
+  cliente: Cliente;
   onCancel: () => void;
   onSaved: (cliente: Cliente) => void;
 }
@@ -74,11 +70,10 @@ function TextField({
   );
 }
 
-export function ClienteForm({ mode, cliente, onCancel, onSaved }: ClienteFormProps) {
+export function ClienteForm({ cliente, onCancel, onSaved }: ClienteFormProps) {
   const router = useRouter();
   const { signOut } = usePortalAuth();
-  const editing = mode === "edit";
-  const [draft, setDraft] = useState<ClienteDraft>(() => cliente ? clienteToDraft(cliente) : emptyClienteDraft());
+  const [draft, setDraft] = useState<ClienteDraft>(() => clienteToDraft(cliente));
   const [fieldErrors, setFieldErrors] = useState<ClienteFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
@@ -103,7 +98,7 @@ export function ClienteForm({ mode, cliente, onCancel, onSaved }: ClienteFormPro
     setErrorStatus(null);
   }
 
-  async function submitWithSession(payload: ReturnType<typeof toCreateClientePayload> | ReturnType<typeof toUpdateClientePayload>) {
+  async function submitWithSession(payload: ReturnType<typeof toUpdateClientePayload>) {
     const supabase = getSupabaseBrowserClient();
     if (!supabase) throw new ApiError("No está configurada la conexión de autenticación.", 0);
 
@@ -111,13 +106,7 @@ export function ClienteForm({ mode, cliente, onCancel, onSaved }: ClienteFormPro
     if (sessionError) throw new ApiError("No se pudo recuperar la sesión de Supabase.", 0);
     if (!sessionData.session?.access_token) throw new ApiError("La sesión venció. Inicia sesión nuevamente.", 401);
 
-    const send = (accessToken: string) => {
-      if (editing) {
-        if (!cliente) throw new ApiError("No se encontró el cliente que se intenta editar.", 404);
-        return updateCliente({ accessToken, clienteId: cliente.id, payload: payload as UpdateClientePayload });
-      }
-      return createCliente({ accessToken, payload: payload as CreateClientePayload });
-    };
+    const send = (accessToken: string) => updateCliente({ accessToken, clienteId: cliente.id, payload: payload as UpdateClientePayload });
 
     try {
       return await send(sessionData.session.access_token);
@@ -140,18 +129,14 @@ export function ClienteForm({ mode, cliente, onCancel, onSaved }: ClienteFormPro
     setSubmitting(true);
     submittingRef.current = true;
     try {
-      if (editing && !cliente) throw new ApiError("No se encontró el cliente que se intenta editar.", 404);
-      const payload = editing && cliente
-        ? toUpdateClientePayload(draft, cliente)
-        : toCreateClientePayload(draft);
-      if (editing && Object.keys(payload).length === 0) {
+      const payload = toUpdateClientePayload(draft, cliente);
+      if (Object.keys(payload).length === 0) {
         setFormError("No hiciste cambios en la información del cliente.");
         setErrorStatus(null);
         return;
       }
       const save = () => submitWithSession(payload);
-      if (editing) await updateAndNotify(save, onSaved);
-      else await createAndNotify(save, onSaved);
+      await updateAndNotify(save, onSaved);
     } catch (error) {
       const mapped = mapClienteCreateError(error);
       setFieldErrors(mapped.fieldErrors);
@@ -175,8 +160,8 @@ export function ClienteForm({ mode, cliente, onCancel, onSaved }: ClienteFormPro
         <header className="cliente-dialog-header">
           <div>
             <p className="page-eyebrow">Directorio</p>
-            <h2 id="cliente-form-title">{editing ? "Editar cliente" : "Registrar cliente"}</h2>
-            <p>{editing ? "Actualiza la información del cliente seleccionado." : "Completa los datos de contacto para agregarlo al directorio."}</p>
+            <h2 id="cliente-form-title">Editar cliente</h2>
+            <p>Actualiza la información del cliente seleccionado.</p>
           </div>
           <button aria-label="Cerrar formulario" className="icon-button" disabled={submitting} onClick={() => cancelClienteForm(onCancel)} type="button"><Icon name="close" size={18} /></button>
         </header>
@@ -245,7 +230,7 @@ export function ClienteForm({ mode, cliente, onCancel, onSaved }: ClienteFormPro
           <footer className="cliente-dialog-footer">
             <button className="button-secondary" disabled={submitting} onClick={() => cancelClienteForm(onCancel)} type="button">Cancelar</button>
             <button className="button-primary" disabled={submitting} type="submit">
-              {submitting ? <><i className="button-spinner" />Guardando…</> : editing ? "Guardar cambios" : "Registrar cliente"}
+              {submitting ? <><i className="button-spinner" />Guardando…</> : "Guardar cambios"}
             </button>
           </footer>
         </form>

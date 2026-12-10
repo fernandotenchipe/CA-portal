@@ -8,6 +8,21 @@ const doc: DocumentoCorto = { id: "d-1", folio_fisico: "AB-001", folio_fisico_no
 const work: Trabajo = { id: "t-1", documento_corto_id: doc.id, numero_orden: 1, descripcion: "Reparación", estado: "en_construccion", finalizado_en: null, cantidad: "2", unidad_medida: "pieza", precio_unitario: "100.00", importe: "200.00", observaciones: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25" };
 
 describe("Hojas cortas y trabajos: reglas de formulario", () => {
+  it("muestra tres opciones claras de cliente y registra uno nuevo en la misma Hoja de Ingreso", async () => {
+    const intake = await readFile("src/app/(portal)/hojas-de-trabajo/hojas-list.tsx", "utf8");
+    const clientEditor = await readFile("src/components/cliente-form.tsx", "utf8");
+    const unitEditor = await readFile("src/components/unidad-form.tsx", "utf8");
+    assert.match(intake, /Continuar sin cliente/);
+    assert.match(intake, /Seleccionar cliente existente/);
+    assert.match(intake, /Registrar nuevo cliente/);
+    assert.match(intake, /draft\.modo_cliente === "nuevo"/);
+    assert.match(intake, /cliente_nuevo: \{/);
+    assert.doesNotMatch(intake, /<select id="hoja-cliente-mode"/);
+    assert.doesNotMatch(intake, /directorio\s+de\s+Unidades/);
+    assert.doesNotMatch(clientEditor, /createCliente\(|Registrar cliente/);
+    assert.doesNotMatch(unitEditor, /createUnidad\(|Registrar unidad/);
+  });
+
   it("valida doble captura manual y arma ingreso de unidad sin cliente con campos opcionales", () => {
     const draft = { ...emptyHojaIngresoDraft(), folio_fisico: "AG-2", numero_serie: " ab123 ", numero_serie_confirmacion: "AB123" };
     assert.equal(intakeSerialsMatch("ab123", "AB123"), true);

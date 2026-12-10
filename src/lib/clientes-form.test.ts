@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ApiError, createCliente, updateCliente, type CreateClientePayload } from "./api.ts";
+import { ApiError, updateCliente, type CreateClientePayload } from "./api.ts";
 import {
   cancelClienteForm,
   createAndNotify,
@@ -174,72 +174,6 @@ describe("Formulario de clientes", () => {
     let calledAfterFailure = false;
     await assert.rejects(updateAndNotify(async () => { throw new Error("falló"); }, () => { calledAfterFailure = true; }));
     assert.equal(calledAfterFailure, false);
-  });
-});
-
-describe("POST /api/clientes mediante proxy", () => {
-  const originalFetch = globalThis.fetch;
-
-  it("usa el proxy, envía bearer y solo los campos admitidos", async () => {
-    let requestUrl = "";
-    let requestMethod = "";
-    let authorization = "";
-    let requestBody = "";
-    globalThis.fetch = (async (input, init) => {
-      requestUrl = String(input);
-      requestMethod = init?.method ?? "GET";
-      authorization = new Headers(init?.headers).get("Authorization") ?? "";
-      requestBody = String(init?.body ?? "");
-      return new Response(JSON.stringify({ data: cliente }), { status: 201, headers: { "Content-Type": "application/json" } });
-    }) as typeof fetch;
-
-    try {
-      const created = await createCliente({ accessToken: "token-falso-de-prueba", payload: basePayload });
-      assert.equal(created.id, cliente.id);
-      assert.equal(requestUrl, "/backend-api/clientes");
-      assert.equal(requestMethod, "POST");
-      assert.equal(authorization, "Bearer token-falso-de-prueba");
-      assert.deepEqual(JSON.parse(requestBody), basePayload);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("maneja 400, 401, 403, 409 y 503 sin hacer solicitudes reales", async () => {
-    const cases = [
-      { status: 400, code: "invalid_body", message: "El cuerpo debe ser un objeto JSON." },
-      { status: 401, code: "invalid_token", message: "Autenticación requerida." },
-      { status: 403, code: "permission_denied", message: "No tienes permiso para registrar clientes." },
-      { status: 409, code: "duplicate_rfc", message: "Ya existe un cliente con ese RFC." },
-      { status: 503, code: "service_unavailable", message: "Servicio temporalmente no disponible." },
-    ];
-
-    for (const testCase of cases) {
-      globalThis.fetch = (async () => new Response(JSON.stringify({ error: testCase.message, code: testCase.code }), {
-        status: testCase.status,
-        headers: { "Content-Type": "application/json" },
-      })) as typeof fetch;
-      try {
-        await assert.rejects(
-          createCliente({ accessToken: "token-falso-de-prueba", payload: basePayload }),
-          (error: unknown) => error instanceof ApiError && error.status === testCase.status && error.code === testCase.code,
-        );
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    }
-  });
-
-  it("traduce una falla de conexión sin perder el motivo del error", async () => {
-    globalThis.fetch = (async () => { throw new TypeError("network unavailable"); }) as typeof fetch;
-    try {
-      await assert.rejects(
-        createCliente({ accessToken: "token-falso-de-prueba", payload: basePayload }),
-        (error: unknown) => error instanceof ApiError && error.status === 0 && error.message.includes("No fue posible confirmar el registro"),
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
   });
 });
 
