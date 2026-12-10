@@ -11,8 +11,7 @@ type UnidadRow = UnidadRecord;
 
 const selectColumns = `u.id, u.cliente_id, c.nombre AS cliente_nombre, u.numero_serie,
   u.marca, u.modelo, u.anio, u.placas, u.tipo_camion, u.color, u.chasis, u.activo, u.creado_en, u.actualizado_en`;
-const editableFields = ["numero_serie", "marca", "modelo", "anio", "placas", "tipo_camion", "color", "chasis", "activo"] as const;
-type EditableField = (typeof editableFields)[number];
+const editableFields = ["cliente_id", "numero_serie", "marca", "modelo", "anio", "placas", "tipo_camion", "color", "chasis", "activo"] as const;
 
 export class UnidadRepository {
   constructor(private readonly injectedPool?: SqlConnection) {}
@@ -29,6 +28,7 @@ export class UnidadRepository {
       values.push(filters.cliente_id);
       where.push(`u.cliente_id = $${values.length}::uuid`);
     }
+    if (filters.sin_cliente) where.push("u.cliente_id IS NULL");
     if (filters.numero_serie) {
       values.push(filters.numero_serie);
       where.push(`u.numero_serie = $${values.length}`);
@@ -41,7 +41,7 @@ export class UnidadRepository {
       where.push(`u.activo = $${values.length}`);
     }
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const fromSql = `FROM public.unidades u JOIN public.clientes c ON c.id = u.cliente_id ${whereSql}`;
+    const fromSql = `FROM public.unidades u LEFT JOIN public.clientes c ON c.id = u.cliente_id ${whereSql}`;
     const count = await pool.query<{ total: string }>(`SELECT count(*)::text AS total ${fromSql}`, values);
     const rows = await pool.query<UnidadRow>(
       `SELECT ${selectColumns} ${fromSql}
@@ -59,7 +59,7 @@ export class UnidadRepository {
   async getById(id: string): Promise<UnidadRecord | null> {
     const result = await this.pool().query<UnidadRow>(
       `SELECT ${selectColumns} FROM public.unidades u
-       JOIN public.clientes c ON c.id = u.cliente_id WHERE u.id = $1::uuid`,
+       LEFT JOIN public.clientes c ON c.id = u.cliente_id WHERE u.id = $1::uuid`,
       [id],
     );
     return result.rows[0] ?? null;
@@ -96,7 +96,7 @@ export class UnidadRepository {
     return withActorTransaction(actor, async (client) => {
       const existing = await client.query<UnidadRow>(
         `SELECT ${selectColumns} FROM public.unidades u
-         JOIN public.clientes c ON c.id = u.cliente_id
+         LEFT JOIN public.clientes c ON c.id = u.cliente_id
          WHERE u.id = $1::uuid FOR UPDATE OF u`,
         [id],
       );
@@ -105,21 +105,30 @@ export class UnidadRepository {
 
       const changes = editableFields.filter((field) => Object.hasOwn(input, field) && input[field] !== current[field]);
       if (changes.length === 0) return current;
+      if (Object.hasOwn(input, "cliente_id") && current.cliente_id !== null && input.cliente_id !== current.cliente_id) {
+        throw new HttpError(409, "Una unidad con cliente asociado no puede reasignarse. La asociación solo se permite cuando todavía no tiene cliente.", "unit_customer_reassignment_forbidden");
+      }
+      if (Object.hasOwn(input, "cliente_id") && current.cliente_id === null) {
+        const customer = await client.query<{ id: string }>("SELECT id FROM public.clientes WHERE id=$1::uuid", [input.cliente_id]);
+        if (!customer.rows[0]) throw new HttpError(404, "No existe el cliente indicado.", "client_not_found");
+      }
       if (Object.hasOwn(input, "numero_serie") && input.numero_serie) {
         await this.assertSerialAvailable(client, input.numero_serie, id);
       }
 
-      const assignments = changes.map((field, index) => `${field} = $${index + 1}`);
+      const assignments = changes.map((field, index) => `${field} = $${index + 1}${field === "cliente_id" ? "::uuid" : ""}`);
       const values = changes.map((field) => input[field]);
       values.push(id);
-      const result = await client.query<Omit<UnidadRow, "cliente_nombre">>(
+      await client.query(
         `UPDATE public.unidades SET ${assignments.join(", ")}, actualizado_en = clock_timestamp()
-         WHERE id = $${values.length}::uuid
-         RETURNING id, cliente_id, numero_serie, marca, modelo, anio, placas, tipo_camion, color, chasis, activo, creado_en, actualizado_en`,
+         WHERE id = $${values.length}::uuid`,
         values,
       );
-      const updated = result.rows[0];
-      return updated ? { ...updated, cliente_nombre: current.cliente_nombre } : null;
+      const updated = await client.query<UnidadRow>(
+        `SELECT ${selectColumns} FROM public.unidades u LEFT JOIN public.clientes c ON c.id=u.cliente_id WHERE u.id=$1::uuid`,
+        [id],
+      );
+      return updated.rows[0] ?? null;
     }, pool);
   }
 

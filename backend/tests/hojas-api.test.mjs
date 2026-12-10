@@ -109,6 +109,28 @@ describe("Hojas cortas y trabajos API", () => {
     });
   });
 
+  it("acepta ingreso sin cliente con doble serie validada y rechaza discrepancias antes del repositorio", async () => {
+    const deps = modules();
+    await withApp(deps, async (base) => {
+      const payload = {
+        folio_fisico: "ING-101", numero_serie: "AB123", numero_serie_confirmacion: "ab123",
+        unidad: { tipo_camion: null, marca: null, modelo: null, anio: null, placas: null, color: null, chasis: null },
+        tipos_servicio: ["reparacion"],
+        recepcion: { combustible: { nivel_combustible_porcentaje: 50 } },
+      };
+      const accepted = await request(`${base}/api/documentos-cortos`, "POST", payload);
+      assert.equal(accepted.status, 201);
+      const call = deps.calls.find(([name]) => name === "documents.create");
+      assert.equal(call[1].numero_serie, "AB123");
+      assert.equal(call[1].cliente_id, undefined);
+      assert.deepEqual(call[1].tipos_servicio, ["reparacion"]);
+
+      const rejected = await request(`${base}/api/documentos-cortos`, "POST", { ...payload, folio_fisico: "ING-102", numero_serie_confirmacion: "AB124" });
+      assert.equal(rejected.status, 422);
+      assert.equal(deps.calls.filter(([name]) => name === "documents.create").length, 1);
+    });
+  });
+
   it("valida folio, UUID, fechas y estados sin ejecutar mutaciones inválidas", async () => {
     const deps = modules();
     await withApp(deps, async (base) => {

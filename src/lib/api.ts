@@ -19,8 +19,8 @@ export interface Cliente {
 
 export interface Unidad {
   id: string;
-  cliente_id: string;
-  cliente_nombre: string;
+  cliente_id: string | null;
+  cliente_nombre: string | null;
   numero_serie: string;
   marca: string | null;
   modelo: string | null;
@@ -145,8 +145,8 @@ export interface DocumentoCorto {
   folio_fisico: string;
   folio_fisico_normalizado: string;
   unidad_id: string;
-  cliente_id: string;
-  cliente_nombre: string;
+  cliente_id: string | null;
+  cliente_nombre: string | null;
   numero_serie: string;
   estado_trabajo: EstadoTrabajo;
   finalizado_en: string | null;
@@ -232,6 +232,7 @@ export function getUnidades({
   accessToken,
   query,
   clienteId,
+  sinCliente,
   limit,
   offset,
   signal,
@@ -239,6 +240,7 @@ export function getUnidades({
   accessToken: string;
   query: string;
   clienteId: string;
+  sinCliente?: boolean;
   limit: number;
   offset: number;
   signal?: AbortSignal;
@@ -246,11 +248,26 @@ export function getUnidades({
   const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (query) params.set("q", query);
   if (clienteId) params.set("cliente_id", clienteId);
+  if (sinCliente) params.set("sin_cliente", "true");
   return authenticatedGet<ApiPage<Unidad>>(`/unidades?${params.toString()}`, accessToken, {
     signal,
     forbiddenMessage: "Tu cuenta no tiene permiso para consultar unidades.",
     notFoundMessage: "No se encontró el directorio solicitado.",
   });
+}
+
+export async function getUnidadByNumeroSerie({ accessToken, numeroSerie, signal }: {
+  accessToken: string;
+  numeroSerie: string;
+  signal?: AbortSignal;
+}): Promise<Unidad | null> {
+  const params = new URLSearchParams({ numero_serie: numeroSerie.toLocaleUpperCase("es-MX"), limit: "2", offset: "0" });
+  const result = await authenticatedGet<ApiPage<Unidad>>(`/unidades?${params.toString()}`, accessToken, {
+    signal,
+    forbiddenMessage: "Tu cuenta no tiene permiso para consultar unidades.",
+  });
+  if (result.data.length > 1) throw new ApiError("El número de serie aparece más de una vez en el directorio. Solicita revisión antes de registrar el ingreso.", 409, "duplicate_serial_data");
+  return result.data[0] ?? null;
 }
 
 export interface CreateUnidadPayload {
@@ -264,7 +281,7 @@ export interface CreateUnidadPayload {
   activo: boolean;
 }
 
-export type UpdateUnidadPayload = Partial<Omit<CreateUnidadPayload, "cliente_id">>;
+export type UpdateUnidadPayload = Partial<Omit<CreateUnidadPayload, "cliente_id">> & { cliente_id?: string };
 
 async function writeUnidad<T extends Unidad>({
   path,
@@ -529,8 +546,23 @@ export interface DocumentoFilters {
 
 export interface CreateDocumentoPayload {
   folio_fisico: string;
-  unidad_id: string;
-  cliente_id: string;
+  unidad_id?: string;
+  numero_serie?: string;
+  numero_serie_confirmacion?: string;
+  unidad?: {
+    tipo_camion?: string | null;
+    marca?: string | null;
+    modelo?: string | null;
+    anio?: number | null;
+    placas?: string | null;
+    color?: string | null;
+    chasis?: string | null;
+  };
+  cliente_id?: string;
+  cliente_nuevo?: Omit<CreateClientePayload, "activo">;
+  asociar_cliente_a_unidad?: boolean;
+  reactivar_unidad?: boolean;
+  tipos_servicio?: Array<"fabricacion_nueva" | "reparacion" | "modificacion">;
   observaciones: string | null;
   fecha_documento: string | null;
   recepcion?: {
@@ -579,14 +611,14 @@ export function getDocumentosCortos({ accessToken, ...filters }: { accessToken: 
   if (filters.cancelada !== undefined && filters.cancelada !== "") params.set("cancelada", String(filters.cancelada));
   return authenticatedGet<ApiPage<DocumentoCorto>>(`/documentos-cortos?${params}`, accessToken, {
     signal: filters.signal,
-    forbiddenMessage: "Tu cuenta no tiene permiso para consultar hojas de trabajo.",
-    notFoundMessage: "No se encontró el listado de hojas de trabajo.",
+    forbiddenMessage: "Tu cuenta no tiene permiso para consultar Hojas de Ingreso.",
+    notFoundMessage: "No se encontró el listado de Hojas de Ingreso.",
   });
 }
 
 export async function getDocumentoCorto({ accessToken, documentoId, signal }: { accessToken: string; documentoId: string; signal?: AbortSignal }): Promise<DocumentoCorto> {
   const result = await authenticatedGet<{ data?: DocumentoCorto }>(`/documentos-cortos/${encodeURIComponent(documentoId)}`, accessToken, {
-    signal, forbiddenMessage: "Tu cuenta no tiene permiso para consultar hojas de trabajo.", notFoundMessage: "La hoja ya no existe o dejó de estar disponible.",
+    signal, forbiddenMessage: "Tu cuenta no tiene permiso para consultar Hojas de Ingreso.", notFoundMessage: "La Hoja de Ingreso ya no existe o dejó de estar disponible.",
   });
   if (!result.data?.id) throw new ApiError("El backend devolvió una hoja que no se pudo leer.", 502);
   return result.data;

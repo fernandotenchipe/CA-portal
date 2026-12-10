@@ -3,15 +3,13 @@ import { EmptyState, ModuleNotice } from "@/components/ui";
 import { Icon, type IconName } from "@/components/icon";
 
 const modules: { label: string; href: string; icon: IconName; detail: string }[] = [
-  { label: "Clientes", href: "/clientes", icon: "users", detail: "Directorio de clientes" },
-  { label: "Unidades", href: "/unidades", icon: "truck", detail: "Vehículos y series" },
-  { label: "Hojas de trabajo", href: "/hojas", icon: "clipboard", detail: "Servicio de taller" },
+  { label: "Clientes y unidades", href: "/clientes-unidades", icon: "users", detail: "Clientes, vehículos e historial de ingresos" },
+  { label: "Hojas de ingreso", href: "/hojas", icon: "clipboard", detail: "Servicio de taller" },
   { label: "Fabricación", href: "/fabricacion", icon: "factory", detail: "Órdenes y seguimiento" },
 ];
 
 const indicators: { label: string; icon: IconName; help: string }[] = [
-  { label: "Clientes", icon: "users", help: "Directorio de clientes" },
-  { label: "Unidades", icon: "truck", help: "Unidades registradas" },
+  { label: "Clientes y unidades", icon: "users", help: "Directorio e historial de ingresos" },
   { label: "Hojas abiertas", icon: "clipboard", help: "Trabajo en curso" },
 ];
 

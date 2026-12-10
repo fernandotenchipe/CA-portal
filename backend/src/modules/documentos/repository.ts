@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { HttpError } from "../../errors.js";
 import { withActorTransaction } from "../../services/actor-transaction.js";
 import { getDatabasePool } from "../../services/database.js";
+import { businessPermissions, hasPermission } from "../../middleware/authorization.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import type { DocumentoCortoRecord, DocumentoListFilters, Page } from "../../types/business.js";
 import type { DocumentoCreateInput, DocumentoUpdateInput } from "../../validations/index.js";
@@ -17,7 +18,7 @@ const selectColumns = `d.id, d.folio_fisico, d.folio_fisico_normalizado, d.unida
   d.actualizado_en, d.cancelado_en, CASE WHEN r.id IS NULL THEN NULL ELSE to_jsonb(r) - 'id' - 'documento_corto_id' - 'recibido_por_usuario_id' - 'persona_entrega_usuario_id' - 'persona_recibe_vehiculo_usuario_id' END AS recepcion`;
 const joinSql = `FROM public.documentos_cortos d
   JOIN public.unidades u ON u.id = d.unidad_id
-  JOIN public.clientes c ON c.id = u.cliente_id
+  LEFT JOIN public.clientes c ON c.id = u.cliente_id
   LEFT JOIN public.documentos_cortos_recepcion r ON r.documento_corto_id = d.id`;
 const editableFields = ["folio_fisico", "unidad_id", "observaciones", "fecha_documento"] as const;
 
@@ -63,15 +64,25 @@ export class DocumentoRepository {
   async create(input: DocumentoCreateInput, actor: AuthenticatedUser): Promise<DocumentoCortoRecord> {
     const pool = this.pool();
     return withActorTransaction(actor, async (client) => {
-      await this.assertUnitRelation(client, input.unidad_id, input.cliente_id);
+      const isIntake = Boolean(input.numero_serie);
+      const unitId = isIntake
+        ? await this.resolveIntakeUnit(client, input, actor)
+        : input.unidad_id!;
+      if (!isIntake) await this.assertUnitRelation(client, unitId, input.cliente_id);
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO public.documentos_cortos
           (folio_fisico, unidad_id, observaciones, fecha_documento, creado_por)
          VALUES ($1, $2::uuid, $3, $4::date, $5::uuid) RETURNING id`,
-        [input.folio_fisico, input.unidad_id, input.observaciones ?? null, input.fecha_documento ?? null, actor.id],
+        [input.folio_fisico, unitId, input.observaciones ?? null, input.fecha_documento ?? null, actor.id],
       );
-      if (input.recepcion) await this.writeReception(client, inserted.rows[0].id, input.recepcion, false);
+      if (input.recepcion || isIntake) await this.writeReception(client, inserted.rows[0].id, input.recepcion ?? {}, false);
       if (input.inventario) await this.writeInventory(client, inserted.rows[0].id, input.inventario);
+      if (input.tipos_servicio?.length) {
+        await client.query(
+          "INSERT INTO public.documentos_cortos_tipos_servicio(documento_corto_id,tipo_servicio) SELECT $1::uuid,x FROM unnest($2::text[]) x",
+          [inserted.rows[0].id, input.tipos_servicio],
+        );
+      }
       const created = await this.getByIdOn(client, inserted.rows[0].id);
       if (!created) throw new Error("La hoja insertada no pudo consultarse dentro de su transacción.");
       return created;
@@ -143,7 +154,7 @@ export class DocumentoRepository {
       tipo_camion_snapshot, marca_snapshot, modelo_snapshot, anio_snapshot, numero_serie_snapshot, placas_snapshot, color_snapshot, chasis_snapshot
     ) SELECT d.id, c.id, c.nombre, c.telefono, c.correo, u.tipo_camion, u.marca, u.modelo, u.anio, u.numero_serie, u.placas, u.color, u.chasis
       FROM public.documentos_cortos d JOIN public.unidades u ON u.id=d.unidad_id
-      JOIN public.clientes c ON c.id=u.cliente_id WHERE d.id=$1::uuid
+      LEFT JOIN public.clientes c ON c.id=u.cliente_id WHERE d.id=$1::uuid
     ON CONFLICT (documento_corto_id) DO NOTHING`, [id]);
     if (isHandoff) {
       const handoff = input as HandoffInput;
@@ -231,13 +242,116 @@ export class DocumentoRepository {
   }
 
   private async assertUnitRelation(executor: SqlExecutor, unitId: string, clientId?: string): Promise<void> {
-    const result = await executor.query<{ cliente_id: string }>(
+    const result = await executor.query<{ cliente_id: string | null }>(
       `SELECT cliente_id FROM public.unidades WHERE id = $1::uuid FOR SHARE`, [unitId],
     );
     if (!result.rows[0]) throw new HttpError(404, "No existe la unidad indicada.", "unit_not_found");
     if (clientId && result.rows[0].cliente_id !== clientId) {
       throw new HttpError(409, "La unidad no pertenece al cliente indicado.", "unit_customer_mismatch");
     }
+  }
+
+  private requirePermission(actor: AuthenticatedUser, permission: string): void {
+    if (!hasPermission(actor, permission)) {
+      throw new HttpError(403, "No tienes permiso para completar el registro de ingreso solicitado.", "permission_denied");
+    }
+  }
+
+  private async resolveIntakeUnit(executor: SqlExecutor, input: DocumentoCreateInput, actor: AuthenticatedUser): Promise<string> {
+    const serial = input.numero_serie!;
+    this.requirePermission(actor, businessPermissions.unidades.consultar);
+    await executor.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["unidad:numero_serie:" + serial]);
+    const found = await executor.query<{ id: string; cliente_id: string | null; activo: boolean }>(
+      "SELECT id,cliente_id,activo FROM public.unidades WHERE numero_serie=$1 FOR UPDATE",
+      [serial],
+    );
+
+    if (found.rows[0]) {
+      const unit = found.rows[0];
+      if (input.cliente_id && unit.cliente_id && input.cliente_id !== unit.cliente_id) {
+        throw new HttpError(409, "La unidad ya está asociada a otro cliente y no se reasignará durante el ingreso.", "unit_customer_mismatch");
+      }
+      if (input.cliente_nuevo && unit.cliente_id) {
+        throw new HttpError(409, "La unidad ya conserva un cliente asociado; no se creará ni reasignará otro cliente.", "unit_customer_mismatch");
+      }
+
+      let requestedCustomerId = input.cliente_id ?? null;
+      if (input.cliente_nuevo) {
+        if (unit.cliente_id || !input.asociar_cliente_a_unidad) {
+          throw new HttpError(409, "Confirma explícitamente la asociación del cliente a esta unidad sin cliente.", "explicit_customer_link_required");
+        }
+        this.requirePermission(actor, businessPermissions.clientes.crear);
+        requestedCustomerId = await this.createIntakeCustomer(executor, input.cliente_nuevo);
+      }
+
+      if (unit.cliente_id === null && requestedCustomerId) {
+        if (!input.asociar_cliente_a_unidad) {
+          throw new HttpError(409, "Confirma explícitamente la asociación del cliente a esta unidad.", "explicit_customer_link_required");
+        }
+        this.requirePermission(actor, businessPermissions.unidades.editar);
+        if (!input.cliente_nuevo) this.requirePermission(actor, businessPermissions.clientes.consultar);
+        const customer = await executor.query<{ id: string }>("SELECT id FROM public.clientes WHERE id=$1::uuid", [requestedCustomerId]);
+        if (!customer.rows[0]) throw new HttpError(404, "No existe el cliente indicado.", "client_not_found");
+        await executor.query(
+          "UPDATE public.unidades SET cliente_id=$1::uuid,actualizado_en=clock_timestamp() WHERE id=$2::uuid AND cliente_id IS NULL",
+          [requestedCustomerId, unit.id],
+        );
+      } else if (input.asociar_cliente_a_unidad && !requestedCustomerId) {
+        throw new HttpError(422, "Selecciona un cliente antes de asociarlo a la unidad.", "required_customer_for_link");
+      }
+
+      if (!unit.activo) {
+        if (!input.reactivar_unidad) {
+          throw new HttpError(409, "La unidad está inactiva. Confirma su reactivación autorizada para continuar.", "unit_reactivation_required");
+        }
+        this.requirePermission(actor, businessPermissions.unidades.editar);
+        await executor.query("UPDATE public.unidades SET activo=true,actualizado_en=clock_timestamp() WHERE id=$1::uuid AND activo=false", [unit.id]);
+      } else if (input.reactivar_unidad) {
+        throw new HttpError(409, "La unidad ya está activa; actualiza la búsqueda antes de continuar.", "unit_already_active");
+      }
+      return unit.id;
+    }
+
+    if (input.reactivar_unidad || input.asociar_cliente_a_unidad) {
+      throw new HttpError(409, "La unidad cambió durante la captura. Busca nuevamente el número de serie.", "unit_lookup_changed");
+    }
+    this.requirePermission(actor, businessPermissions.unidades.crear);
+    let customerId = input.cliente_id ?? null;
+    if (input.cliente_nuevo) {
+      this.requirePermission(actor, businessPermissions.clientes.crear);
+      customerId = await this.createIntakeCustomer(executor, input.cliente_nuevo);
+    } else if (customerId) {
+      this.requirePermission(actor, businessPermissions.clientes.consultar);
+      const customer = await executor.query<{ id: string }>("SELECT id FROM public.clientes WHERE id=$1::uuid", [customerId]);
+      if (!customer.rows[0]) throw new HttpError(404, "No existe el cliente indicado.", "client_not_found");
+    }
+    const vehicle = input.unidad ?? {};
+    const inserted = await executor.query<{ id: string }>(
+      `INSERT INTO public.unidades (cliente_id,numero_serie,tipo_camion,marca,modelo,anio,placas,color,chasis,activo)
+       VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,true) RETURNING id`,
+      [customerId, serial, vehicle.tipo_camion ?? null, vehicle.marca ?? null, vehicle.modelo ?? null,
+        vehicle.anio ?? null, vehicle.placas ?? null, vehicle.color ?? null, vehicle.chasis ?? null],
+    );
+    return inserted.rows[0].id;
+  }
+
+  private async createIntakeCustomer(executor: SqlExecutor, input: NonNullable<DocumentoCreateInput["cliente_nuevo"]>): Promise<string> {
+    const rfc = input.rfc?.trim() || null;
+    if (rfc) {
+      const normalized = rfc.toLocaleLowerCase("es-MX");
+      await executor.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["cliente:rfc:" + normalized]);
+      const existing = await executor.query<{ id: string }>(
+        "SELECT id FROM public.clientes WHERE rfc IS NOT NULL AND lower(btrim(rfc))=$1 LIMIT 1",
+        [normalized],
+      );
+      if (existing.rows[0]) throw new HttpError(409, "Ya existe un cliente con ese RFC.", "duplicate_rfc");
+    }
+    const customer = await executor.query<{ id: string }>(
+      `INSERT INTO public.clientes(nombre,razon_social,rfc,correo,telefono,activo)
+       VALUES($1,$2,$3,$4,$5,true) RETURNING id`,
+      [input.nombre, input.razon_social ?? null, rfc, input.correo ?? null, input.telefono ?? null],
+    );
+    return customer.rows[0].id;
   }
 
   private async getByIdOn(executor: SqlExecutor, id: string): Promise<DocumentoCortoRecord | null> {

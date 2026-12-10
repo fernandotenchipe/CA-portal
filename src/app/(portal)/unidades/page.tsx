@@ -1,5 +1,5 @@
-import { UnidadesList } from "./unidades-list";
+import { DirectorioList } from "../clientes-unidades/directorio-list";
 
 export default function UnidadesPage() {
-  return <UnidadesList />;
+  return <DirectorioList defaultSection="vehiculos" />;
 }

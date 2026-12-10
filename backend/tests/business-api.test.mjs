@@ -109,12 +109,10 @@ describe("Clientes y unidades API", () => {
   it("aplica la matriz aprobada en todas las rutas: tres roles permitidos y cualquier otro rol denegado", async () => {
     const routes = [
       ["GET", "/api/clientes", undefined, "clientes.consultar"],
-      ["POST", "/api/clientes", { nombre: "Cliente matriz" }, "clientes.crear"],
       ["GET", `/api/clientes/${clientId}`, undefined, "clientes.consultar"],
       ["PATCH", `/api/clientes/${clientId}`, { telefono: "555" }, "clientes.editar"],
       ["GET", `/api/clientes/${clientId}/unidades`, undefined, "unidades.consultar"],
       ["GET", "/api/unidades", undefined, "unidades.consultar"],
-      ["POST", "/api/unidades", { cliente_id: clientId, numero_serie: "MATRIZ1", numero_serie_confirmacion: "MATRIZ1" }, "unidades.crear"],
       ["GET", `/api/unidades/${unitId}`, undefined, "unidades.consultar"],
       ["PATCH", `/api/unidades/${unitId}`, { marca: "Matriz" }, "unidades.editar"],
     ];
@@ -129,6 +127,11 @@ describe("Clientes y unidades API", () => {
         for (const [method, path, body] of routes) {
           const response = await jsonRequest(`${base}${path}`, `matrix:${codigo}`, method, body);
           assert.ok(response.status >= 200 && response.status < 300, `${codigo} ${method} ${path}: ${response.status}`);
+        }
+        for (const [path, body] of [["/api/clientes", { nombre: "No crear" }], ["/api/unidades", { cliente_id: clientId, numero_serie: "MATRIZ1", numero_serie_confirmacion: "MATRIZ1" }]]) {
+          const response = await jsonRequest(`${base}${path}`, `matrix:${codigo}`, "POST", body);
+          assert.equal(response.status, 403);
+          assert.equal((await response.json()).code, "intake_only_creation");
         }
       });
     }
@@ -177,6 +180,9 @@ describe("Clientes y unidades API", () => {
       const response = await jsonRequest(`${base}/api/clientes`, "read-only", "POST", { nombre: "Cliente" });
       assert.equal(response.status, 403);
       assert.equal((await response.json()).code, "permission_denied");
+      const unitResponse = await jsonRequest(`${base}/api/unidades`, "read-only", "POST", { numero_serie: "SERIE1" });
+      assert.equal(unitResponse.status, 403);
+      assert.equal((await unitResponse.json()).code, "permission_denied");
     });
     assert.equal(modules.state.calls.length, 0);
   });
@@ -195,18 +201,16 @@ describe("Clientes y unidades API", () => {
     });
   });
 
-  it("crea, consulta y actualiza un cliente usando solo columnas permitidas", async () => {
+  it("impide altas de cliente directas pero conserva consulta y edición", async () => {
     const modules = createModules();
     const app = createApp(createAuthService(), modules);
     await withHttpApp(app, async (base) => {
       const create = await jsonRequest(`${base}/api/clientes`, "valid", "POST", {
         nombre: "  Taller Norte  ", correo: "contacto@example.com", razon_social: null,
       });
-      assert.equal(create.status, 201);
-      assert.equal((await create.json()).data.nombre, "Taller Norte");
-      assert.deepEqual(modules.state.calls[0], ["clientes.create", {
-        nombre: "Taller Norte", correo: "contacto@example.com", razon_social: null,
-      }, actor.id]);
+      assert.equal(create.status, 403);
+      assert.equal((await create.json()).code, "intake_only_creation");
+      modules.state.clientRows.push({ id: clientId, nombre: "Taller Norte", correo: "contacto@example.com", razon_social: null });
 
       const get = await jsonRequest(`${base}/api/clientes/${clientId}`, "valid");
       assert.equal(get.status, 200);
@@ -221,17 +225,17 @@ describe("Clientes y unidades API", () => {
     });
   });
 
-  it("rechaza RFC duplicado cuando el valor viene informado", async () => {
+  it("no expone la creación de clientes aunque la carga pudiera ser válida", async () => {
     const modules = createModules();
     const app = createApp(createAuthService(), modules);
     await withHttpApp(app, async (base) => {
       const response = await jsonRequest(`${base}/api/clientes`, "valid", "POST", { nombre: "Otro cliente", rfc: "DUPLICADO" });
-      assert.equal(response.status, 409);
-      assert.equal((await response.json()).code, "duplicate_rfc");
+      assert.equal(response.status, 403);
+      assert.equal((await response.json()).code, "intake_only_creation");
     });
   });
 
-  it("normaliza y confirma la serie dos veces al crear una unidad", async () => {
+  it("impide altas directas de unidades fuera de Hoja de Ingreso", async () => {
     const modules = createModules();
     const app = createApp(createAuthService(), modules);
     await withHttpApp(app, async (base) => {
@@ -239,31 +243,26 @@ describe("Clientes y unidades API", () => {
         cliente_id: clientId, numero_serie: "ca900abc", numero_serie_confirmacion: "CA900ABC", anio: 2024,
         tipo_camion: "Rabón", color: "Blanco", chasis: "CH-1",
       });
-      assert.equal(response.status, 201);
-      assert.equal((await response.json()).data.numero_serie, "CA900ABC");
-      assert.equal(modules.state.calls[0][2], actor.id);
-      assert.equal(modules.state.calls[0][1].numero_serie, "CA900ABC");
-      assert.equal(modules.state.calls[0][1].tipo_camion, "Rabón");
-      assert.equal(modules.state.calls[0][1].color, "Blanco");
-      assert.equal(modules.state.calls[0][1].chasis, "CH-1");
+      assert.equal(response.status, 403);
+      assert.equal((await response.json()).code, "intake_only_creation");
     });
   });
 
-  it("rechaza serie inválida y capturas diferentes sin llamar al repositorio", async () => {
+  it("bloquea validación bypass por el endpoint de alta independiente", async () => {
     const modules = createModules();
     const app = createApp(createAuthService(), modules);
     await withHttpApp(app, async (base) => {
       const invalid = await jsonRequest(`${base}/api/unidades`, "valid", "POST", {
         cliente_id: clientId, numero_serie: "CA-900", numero_serie_confirmacion: "CA-900",
       });
-      assert.equal(invalid.status, 422);
-      assert.equal((await invalid.json()).code, "invalid_serial");
+      assert.equal(invalid.status, 403);
+      assert.equal((await invalid.json()).code, "intake_only_creation");
 
       const mismatch = await jsonRequest(`${base}/api/unidades`, "valid", "POST", {
         cliente_id: clientId, numero_serie: "CA900", numero_serie_confirmacion: "CA901",
       });
-      assert.equal(mismatch.status, 422);
-      assert.equal((await mismatch.json()).code, "serial_confirmation_mismatch");
+      assert.equal(mismatch.status, 403);
+      assert.equal((await mismatch.json()).code, "intake_only_creation");
 
       const noConfirmation = await jsonRequest(`${base}/api/unidades/${unitId}`, "valid", "PATCH", { numero_serie: "CA901" });
       assert.equal(noConfirmation.status, 422);
@@ -271,20 +270,20 @@ describe("Clientes y unidades API", () => {
     assert.equal(modules.state.calls.length, 0);
   });
 
-  it("devuelve conflicto para una serie duplicada y valida asociaciones", async () => {
+  it("bloquea conflictos o creación de unidades por el endpoint independiente", async () => {
     const modules = createModules();
     const app = createApp(createAuthService(), modules);
     await withHttpApp(app, async (base) => {
       const duplicate = await jsonRequest(`${base}/api/unidades`, "valid", "POST", {
         cliente_id: clientId, numero_serie: "DUPLICADA1", numero_serie_confirmacion: "duplicada1",
       });
-      assert.equal(duplicate.status, 409);
-      assert.equal((await duplicate.json()).code, "duplicate_serial");
+      assert.equal(duplicate.status, 403);
+      assert.equal((await duplicate.json()).code, "intake_only_creation");
 
       const invalidClient = await jsonRequest(`${base}/api/unidades`, "valid", "POST", {
         cliente_id: "no-es-uuid", numero_serie: "SERIE1", numero_serie_confirmacion: "SERIE1",
       });
-      assert.equal(invalidClient.status, 400);
+      assert.equal(invalidClient.status, 403);
     });
   });
 
@@ -298,6 +297,14 @@ describe("Clientes y unidades API", () => {
       const bySerial = await jsonRequest(`${base}/api/unidades?numero_serie=ca900abc`, "valid");
       assert.equal(bySerial.status, 200);
       assert.equal((await bySerial.json()).data[0].numero_serie, "CA900ABC");
+
+      const unassigned = await jsonRequest(`${base}/api/unidades?sin_cliente=true`, "valid");
+      assert.equal(unassigned.status, 200);
+      assert.equal(modules.state.calls.find(([name, filters]) => name === "unidades.list" && filters.sin_cliente)?.[1].sin_cliente, true);
+      const invalidUnassigned = await jsonRequest(`${base}/api/unidades?sin_cliente=maybe`, "valid");
+      assert.equal(invalidUnassigned.status, 400);
+      const ambiguous = await jsonRequest(`${base}/api/unidades?sin_cliente=true&cliente_id=${clientId}`, "valid");
+      assert.equal(ambiguous.status, 400);
 
       const byClient = await jsonRequest(`${base}/api/clientes/${clientId}/unidades`, "valid");
       assert.equal(byClient.status, 200);

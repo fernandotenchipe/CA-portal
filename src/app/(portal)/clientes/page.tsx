@@ -1,5 +1,5 @@
-import { ClientesList } from "./clientes-list";
+import { DirectorioList } from "../clientes-unidades/directorio-list";
 
 export default function ClientesPage() {
-  return <ClientesList />;
+  return <DirectorioList defaultSection="clientes" />;
 }

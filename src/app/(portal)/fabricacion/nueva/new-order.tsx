@@ -99,7 +99,7 @@ export function NewFabricationOrder() {
   return <>
     <div className="fabrication-back-row"><Link className="text-link" href="/fabricacion">← Volver a órdenes</Link></div>
     <div className="page-heading">
-      <div><p className="page-eyebrow">Nueva Orden</p><h1 className="page-title">Selecciona una Hoja de Trabajo</h1><p className="page-subtitle">Solo aparecen hojas abiertas clasificadas para fabricación nueva y sin orden vinculada.</p></div>
+      <div><p className="page-eyebrow">Nueva Orden</p><h1 className="page-title">Selecciona una Hoja de Ingreso</h1><p className="page-subtitle">Solo aparecen hojas abiertas clasificadas para fabricación nueva y sin orden vinculada.</p></div>
     </div>
     {!canCreate ? <div className="fabrication-message fabrication-error"><Icon name="shield" size={18} /><div><strong>Sin permiso para crear</strong><p>Tu perfil no puede crear Órdenes de Fabricación.</p></div></div> : <>
       {notice && <div className="callout success-callout" role="status"><Icon name="info" size={16} /><span>{notice}</span></div>}
@@ -111,10 +111,10 @@ export function NewFabricationOrder() {
         </div>
         <div className="table-wrap"><table className="data-table fabrication-eligible-table"><thead><tr><th>Hoja</th><th>Cliente</th><th>Unidad</th><th>Tipo y año</th><th></th></tr></thead><tbody>
           {loading ? <tr><td className="list-state-cell" colSpan={5}><div className="loading-inline"><span className="spinner" />Buscando Hojas elegibles…</div></td></tr>
-            : !result?.data.length ? <tr><td className="list-state-cell" colSpan={5}><div className="empty-state"><span className="empty-icon"><Icon name="clipboard" size={21} /></span><strong>{term ? "No se encontraron Hojas elegibles" : "No hay Hojas elegibles"}</strong><p>La Hoja debe estar abierta, tener Fabricación nueva en su clasificación y no contar ya con una Orden.</p>{!term && <Link className="button-secondary" href="/hojas-de-trabajo">Ir a Hojas de Trabajo</Link>}</div></td></tr>
+            : !result?.data.length ? <tr><td className="list-state-cell" colSpan={5}><div className="empty-state"><span className="empty-icon"><Icon name="clipboard" size={21} /></span><strong>{term ? "No se encontraron Hojas elegibles" : "No hay Hojas elegibles"}</strong><p>La Hoja debe estar abierta, tener Fabricación nueva en su clasificación y no contar ya con una Orden.</p>{!term && <Link className="button-secondary" href="/hojas-de-trabajo">Ir a Hojas de Ingreso</Link>}</div></td></tr>
               : result.data.map((sheet) => <tr key={sheet.documento_corto_id}>
                 <td><span className="unit-serial">{sheet.folio_fisico}</span></td>
-                <td><span className="client-name">{sheet.cliente_nombre}</span></td>
+                <td><span className="client-name">{sheet.cliente_nombre || "Sin cliente asociado"}</span></td>
                 <td><span className="client-name">{sheet.numero_serie}</span><span className="client-secondary">{[sheet.marca, sheet.modelo].filter(Boolean).join(" ") || "Camión"}</span></td>
                 <td>{[sheet.tipo_camion, sheet.anio].filter(Boolean).join(" · ") || "—"}</td>
                 <td><button className="button-primary row-edit-button" disabled={Boolean(creatingId) || Boolean(uncertainId)} onClick={() => void create(sheet)} type="button">{creatingId === sheet.documento_corto_id ? "Creando…" : "Crear orden"}</button></td>

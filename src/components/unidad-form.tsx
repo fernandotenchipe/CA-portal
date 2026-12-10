@@ -30,7 +30,7 @@ export function UnidadForm({ unidad, onCancel, onSaved }: { unidad: Unidad | nul
   const guard = useRef(createSubmissionGuard());
 
   useEffect(() => {
-    if (editing) return;
+    if (editing && unidad?.cliente_id) return;
     const controller = new AbortController();
     let active = true;
     const timer = window.setTimeout(() => {
@@ -50,7 +50,7 @@ export function UnidadForm({ unidad, onCancel, onSaved }: { unidad: Unidad | nul
       void load();
     }, 250);
     return () => { active = false; window.clearTimeout(timer); controller.abort(); };
-  }, [customerQuery, editing]);
+  }, [customerQuery, editing, unidad?.cliente_id]);
 
   function updateField(field: UnidadField, value: string | boolean) {
     setDraft((current) => ({ ...current, [field]: field === "numero_serie" || field === "numero_serie_confirmacion" ? normalizeSerial(String(value)) : value }));
@@ -105,13 +105,13 @@ export function UnidadForm({ unidad, onCancel, onSaved }: { unidad: Unidad | nul
         <form noValidate onSubmit={(event) => void handleSubmit(event)}>
           <div className="cliente-form-fields">
             <div className="cliente-form-field">
-              <label htmlFor="unidad-cliente">Cliente <span className="field-requirement">{editing ? "No modificable" : "Obligatorio"}</span></label>
-              {editing
-                ? <input aria-label="Cliente asociado (no editable)" disabled id="unidad-cliente" value={unidad.cliente_nombre} />
+              <label htmlFor="unidad-cliente">Cliente <span className="field-requirement">{editing && unidad.cliente_id ? "No modificable" : editing ? "Opcional" : "Obligatorio"}</span></label>
+              {editing && unidad.cliente_id
+                ? <input aria-label="Cliente asociado (no editable)" disabled id="unidad-cliente" value={unidad.cliente_nombre ?? ""} />
                 : <>
                     <input aria-label="Buscar cliente" autoComplete="off" id="unidad-cliente-search" onChange={(event) => setCustomerQuery(event.currentTarget.value)} placeholder="Buscar cliente por nombre o RFC" value={customerQuery} />
                     <select aria-describedby={errors.cliente_id ? "unidad-cliente_id-error" : undefined} aria-invalid={Boolean(errors.cliente_id)} disabled={loadingCustomers || Boolean(customerError)} id="unidad-cliente" onChange={(event) => updateField("cliente_id", event.currentTarget.value)} value={draft.cliente_id}>
-                      <option value="">{loadingCustomers ? "Cargando clientes…" : "Selecciona un cliente"}</option>
+                      <option value="">{loadingCustomers ? "Cargando clientes…" : editing ? "Sin cliente asociado" : "Selecciona un cliente"}</option>
                       {customers.map((cliente) => <option key={cliente.id} value={cliente.id}>{cliente.nombre}{cliente.rfc ? ` · ${cliente.rfc}` : ""}</option>)}
                     </select>
                     {customerError && <small className="field-error">{customerError}</small>}

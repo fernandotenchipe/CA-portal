@@ -497,8 +497,7 @@ async function dispatchBusinessRoute(
       return;
     }
     if (route.action === "create") {
-      sendJson(response, 201, { data: await clientes.create(await readJsonBody(request), user) });
-      return;
+      throw new HttpError(403, "Los clientes nuevos solo se registran desde una Hoja de Ingreso.", "intake_only_creation");
     }
     const id = validateUuid(route.id ?? "", "cliente_id");
     if (route.action === "get") {
@@ -519,6 +518,12 @@ async function dispatchBusinessRoute(
     const clientId = clientIdParam === null || clientIdParam === undefined
       ? undefined
       : validateUuid(clientIdParam, "cliente_id");
+    const rawUnassigned = url.searchParams.get("sin_cliente");
+    if (rawUnassigned !== null && rawUnassigned !== "true" && rawUnassigned !== "false") {
+      throw new HttpError(400, "sin_cliente debe ser true o false.", "invalid_unassigned_filter");
+    }
+    const sinCliente = rawUnassigned === "true";
+    if (sinCliente && clientId) throw new HttpError(400, "No combines sin_cliente=true con cliente_id.", "ambiguous_customer_filter");
     const serialParam = url.searchParams.get("numero_serie");
     if (serialParam !== null && filters.q !== null) {
       throw new HttpError(400, "Usa q o numero_serie, no ambos en la misma búsqueda.", "ambiguous_search");
@@ -528,7 +533,7 @@ async function dispatchBusinessRoute(
       const client = await clientes.getById(clientId!);
       if (!client) throw new HttpError(404, "No existe el cliente indicado.", "client_not_found");
     }
-    sendJson(response, 200, await unidades.list({ ...filters, cliente_id: clientId, numero_serie: numeroSerie }));
+    sendJson(response, 200, await unidades.list({ ...filters, cliente_id: clientId, numero_serie: numeroSerie, sin_cliente: sinCliente }));
     return;
   }
   if (route.action === "get") {
@@ -539,8 +544,7 @@ async function dispatchBusinessRoute(
     return;
   }
   if (route.action === "create") {
-    sendJson(response, 201, { data: await unidades.create(await readJsonBody(request), user) });
-    return;
+    throw new HttpError(403, "Los vehículos nuevos solo se registran desde una Hoja de Ingreso.", "intake_only_creation");
   }
   const id = validateUuid(route.id ?? "", "unidad_id");
   const result = await unidades.update(id, await readJsonBody(request), user);

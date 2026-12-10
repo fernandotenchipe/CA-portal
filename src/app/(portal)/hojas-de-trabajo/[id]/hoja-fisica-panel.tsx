@@ -234,13 +234,13 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
 
   return <div className="hoja-fisica-stack">
     <section aria-labelledby="general-title" className="panel hoja-physical-panel">
-      <div className="panel-header"><div><p className="page-eyebrow">A · Hoja de Trabajo</p><h2 id="general-title">Información general</h2><p>Identificación de la hoja y datos guardados al momento de la recepción.</p></div></div>
+      <div className="panel-header"><div><p className="page-eyebrow">A · Hoja de Ingreso</p><h2 id="general-title">Información general</h2><p>Identificación del ingreso y datos guardados al momento de la recepción.</p></div></div>
       {!snapshot && <div className="hoja-history-note"><Icon name="info" size={16} /><span>Esta hoja no tiene snapshots de recepción. Los datos históricos no se completan con los maestros actuales.</span></div>}
       <dl className="hoja-snapshot-grid">{generalValues.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>)}<div><dt>Persona que recibió</dt><dd>{display(snapshot?.recibido_por_nombre)}</dd></div></dl>
     </section>
 
     <section aria-labelledby="vehicle-title" className="panel hoja-physical-panel">
-      <div className="panel-header"><div><p className="page-eyebrow">B · Identificación</p><h2 id="vehicle-title">Datos del camión</h2><p>Snapshot del vehículo correspondiente a esta Hoja de Trabajo.</p></div></div>
+      <div className="panel-header"><div><p className="page-eyebrow">B · Identificación</p><h2 id="vehicle-title">Datos del camión</h2><p>Snapshot del vehículo correspondiente a esta Hoja de Ingreso.</p></div></div>
       <dl className="hoja-snapshot-grid">{vehicleValues.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>)}</dl>
     </section>
     {children}

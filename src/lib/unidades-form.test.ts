@@ -54,6 +54,15 @@ test("edición precarga campos, no incluye cliente y agrega serie doble solo si 
   assert.equal("cliente_id" in changed, false);
 });
 
+test("permite asociar un cliente a una unidad sin cliente, pero nunca reasignar una asociación existente", () => {
+  const unlinked = { ...unidad, cliente_id: null, cliente_nombre: null };
+  const draft = unidadToDraft(unlinked);
+  assert.equal(draft.cliente_id, "");
+  assert.deepEqual(toUpdateUnidadPayload(draft, unlinked), {});
+  assert.deepEqual(toUpdateUnidadPayload({ ...draft, cliente_id: "cliente-2" }, unlinked), { cliente_id: "cliente-2" });
+  assert.equal(toUpdateUnidadPayload({ ...unidadToDraft(unidad), cliente_id: "cliente-2" }, unidad).cliente_id, undefined);
+});
+
 test("pegar y atajos de pegar quedan bloqueados en capturas de serie", () => {
   let prevented = 0;
   preventSerialPaste({ preventDefault: () => { prevented += 1; } });
@@ -86,6 +95,16 @@ test("listado envía búsqueda, cliente, paginación y bearer por el proxy exist
   assert.equal(params.get("limit"), "20");
   assert.equal(params.get("offset"), "20");
   assert.equal((captured.init?.headers as Record<string, string>).Authorization, "Bearer test-token");
+});
+
+test("filtro de vehículos sin cliente usa el parámetro validado del backend", async () => {
+  let requestedUrl = "";
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return Response.json({ data: [unidad], limit: 20, offset: 0, total: 1 });
+  };
+  await getUnidades({ accessToken: "token", query: "", clienteId: "", sinCliente: true, limit: 20, offset: 0 });
+  assert.equal(new URL(requestedUrl, "http://localhost").searchParams.get("sin_cliente"), "true");
 });
 
 test("búsqueda del selector de cliente consulta registros reales por nombre o RFC", async () => {

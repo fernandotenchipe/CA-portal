@@ -40,7 +40,7 @@ export class FisicaRepository {
         documento_corto_id, cliente_id_snapshot, cliente_nombre_snapshot, cliente_telefono_snapshot, cliente_correo_snapshot,
         tipo_camion_snapshot, marca_snapshot, modelo_snapshot, anio_snapshot, numero_serie_snapshot, placas_snapshot, color_snapshot, chasis_snapshot
       ) SELECT d.id,c.id,c.nombre,c.telefono,c.correo,u.tipo_camion,u.marca,u.modelo,u.anio,u.numero_serie,u.placas,u.color,u.chasis
-        FROM public.documentos_cortos d JOIN public.unidades u ON u.id=d.unidad_id JOIN public.clientes c ON c.id=u.cliente_id WHERE d.id=$1::uuid
+        FROM public.documentos_cortos d JOIN public.unidades u ON u.id=d.unidad_id LEFT JOIN public.clientes c ON c.id=u.cliente_id WHERE d.id=$1::uuid
         ON CONFLICT (documento_corto_id) DO NOTHING`, [documentId]);
       const sets: string[] = []; const values: unknown[] = [];
       const add = (column: string, value: unknown, cast = "") => { values.push(value); sets.push(`${column}=$${values.length}${cast}`); };

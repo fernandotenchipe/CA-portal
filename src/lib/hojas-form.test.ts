@@ -2,12 +2,28 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { ApiError, addInventarioItem, createDocumentoCorto, createInventarioHoja, createTrabajo, finalizeDocumentoCorto, finalizeTrabajo, getAllClientes, getDocumentoCorto, getDocumentosCortos, getInventarioChecklists, getTrabajos, updateInventarioItem, updateRecepcionHoja, updateDocumentoCorto, updateTrabajo, type DocumentoCorto, type Trabajo, type Unidad } from "./api.ts";
-import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyHojaDraft, emptyRecepcionDraft, emptyTrabajoDraft, mapHojaError, normalizeFolio, toCreateHojaPayload, toHandoffPayload, toRecepcionPayload, toReceptionUpdatePayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, updateHandoffDraft, updateReceptionDraft, validateHojaDraft, validateRecepcionDraft, validateTrabajoDraft } from "./hojas-form.ts";
+import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyHojaDraft, emptyHojaIngresoDraft, emptyRecepcionDraft, emptyTrabajoDraft, intakeSerialsMatch, mapHojaError, normalizeFolio, toCreateHojaIngresoPayload, toCreateHojaPayload, toHandoffPayload, toRecepcionPayload, toReceptionUpdatePayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, updateHandoffDraft, updateReceptionDraft, validateHojaIngresoDraft, validateHojaDraft, validateRecepcionDraft, validateTrabajoDraft } from "./hojas-form.ts";
 
 const doc: DocumentoCorto = { id: "d-1", folio_fisico: "AB-001", folio_fisico_normalizado: "AB-001", unidad_id: "u-1", cliente_id: "c-1", cliente_nombre: "Cliente", numero_serie: "SERIE1", estado_trabajo: "en_construccion", finalizado_en: null, observaciones: null, fecha_documento: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25", cancelado_en: null };
 const work: Trabajo = { id: "t-1", documento_corto_id: doc.id, numero_orden: 1, descripcion: "Reparación", estado: "en_construccion", finalizado_en: null, cantidad: "2", unidad_medida: "pieza", precio_unitario: "100.00", importe: "200.00", observaciones: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25" };
 
 describe("Hojas cortas y trabajos: reglas de formulario", () => {
+  it("valida doble captura manual y arma ingreso de unidad sin cliente con campos opcionales", () => {
+    const draft = { ...emptyHojaIngresoDraft(), folio_fisico: "AG-2", numero_serie: " ab123 ", numero_serie_confirmacion: "AB123" };
+    assert.equal(intakeSerialsMatch("ab123", "AB123"), true);
+    assert.equal(intakeSerialsMatch("AB 123", "AB 123"), false);
+    assert.equal(validateHojaIngresoDraft(draft, "new").numero_serie, "Captura únicamente letras y números, sin espacios ni guiones.");
+    const valid = { ...draft, numero_serie: "ab123" };
+    assert.deepEqual(validateHojaIngresoDraft(valid, "new"), {});
+    assert.deepEqual(toCreateHojaIngresoPayload(valid, null), {
+      folio_fisico: "AG-2", numero_serie: "AB123", numero_serie_confirmacion: "AB123",
+      observaciones: null, fecha_documento: null,
+      unidad: { tipo_camion: null, marca: null, modelo: null, anio: null, placas: null, color: null, chasis: null },
+    });
+    assert.equal(validateHojaIngresoDraft({ ...valid, numero_serie_confirmacion: "AB124" }, "new").numero_serie_confirmacion, "Los números de serie no coinciden.");
+    assert.equal(validateHojaIngresoDraft(valid, "checking").numero_serie, "Espera a que se verifique el número de serie.");
+  });
+
   it("habilita cada acción solo con permiso y rol aprobado", () => {
     assert.equal(canUseHojas(["documentos_cortos.consultar"], "LOGISTICA", "consultar"), true);
     assert.equal(canUseHojas(["documentos_cortos.crear"], "VENTAS", "crear"), true);
@@ -23,7 +39,7 @@ describe("Hojas cortas y trabajos: reglas de formulario", () => {
   });
 
   it("valida datos obligatorios y construye payload sin campos extra", () => {
-    assert.deepEqual(validateHojaDraft(emptyHojaDraft()), { folio_fisico: "El folio físico es obligatorio.", cliente_id: "Selecciona un cliente.", unidad_id: "Selecciona una unidad del cliente." });
+    assert.deepEqual(validateHojaDraft(emptyHojaDraft()), { folio_fisico: "El folio físico es obligatorio.", unidad_id: "Selecciona una unidad del cliente." });
     const payload = toCreateHojaPayload({ ...emptyHojaDraft(), folio_fisico: " ag - 9 ", cliente_id: "c1", unidad_id: "u1", observaciones: " nota " });
     assert.deepEqual(payload, { folio_fisico: "AG-9", cliente_id: "c1", unidad_id: "u1", observaciones: "nota", fecha_documento: null });
   });

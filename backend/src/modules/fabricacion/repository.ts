@@ -46,7 +46,7 @@ export class FabricacionRepository implements FabricacionModuleContract {
     if (filters.estado) where.push(`o.estado=${bind(filters.estado)}`);
     if (filters.cancelada !== null) where.push(`(o.cancelado_en IS NOT NULL)=${bind(filters.cancelada)}`);
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const from = `FROM public.ordenes_fabricacion o JOIN public.documentos_cortos d ON d.id=o.documento_corto_id JOIN public.unidades u ON u.id=d.unidad_id JOIN public.clientes c ON c.id=u.cliente_id`;
+    const from = `FROM public.ordenes_fabricacion o JOIN public.documentos_cortos d ON d.id=o.documento_corto_id JOIN public.unidades u ON u.id=d.unidad_id LEFT JOIN public.clientes c ON c.id=u.cliente_id`;
     const count = await this.pool().query<{ total: string }>(`SELECT count(*)::text AS total ${from} ${clause}`, values);
     const result = await this.pool().query<Record<string, unknown>>(
       `SELECT ${this.orderListColumns()} ${from} ${clause}
@@ -57,7 +57,7 @@ export class FabricacionRepository implements FabricacionModuleContract {
   }
 
   async getEligibleSheets(filters: { q: string | null; limit: number; offset: number }) {
-    const base = `FROM public.documentos_cortos d JOIN public.unidades u ON u.id=d.unidad_id JOIN public.clientes c ON c.id=u.cliente_id
+    const base = `FROM public.documentos_cortos d JOIN public.unidades u ON u.id=d.unidad_id LEFT JOIN public.clientes c ON c.id=u.cliente_id
       JOIN public.documentos_cortos_tipos_servicio s ON s.documento_corto_id=d.id AND s.tipo_servicio='fabricacion_nueva'
       WHERE d.estado_trabajo='en_construccion' AND d.cancelado_en IS NULL
         AND NOT EXISTS (SELECT 1 FROM public.ordenes_fabricacion o WHERE o.documento_corto_id=d.id)`;
@@ -353,7 +353,7 @@ export class FabricacionRepository implements FabricacionModuleContract {
       jsonb_build_object('id',u.id,'numero_serie',u.numero_serie,'tipo_camion',u.tipo_camion,'marca',u.marca,
         'modelo',u.modelo,'anio',u.anio,'placas',u.placas,'color',u.color,'chasis',u.chasis) AS camion
       FROM public.ordenes_fabricacion o JOIN public.documentos_cortos d ON d.id=o.documento_corto_id
-      JOIN public.unidades u ON u.id=d.unidad_id JOIN public.clientes c ON c.id=u.cliente_id WHERE o.id=$1::uuid`, [id]);
+      JOIN public.unidades u ON u.id=d.unidad_id LEFT JOIN public.clientes c ON c.id=u.cliente_id WHERE o.id=$1::uuid`, [id]);
     if (!result.rows[0]) return null;
     const [services, files, versions] = await Promise.all([
       executor.query<{ tipo_servicio: string }>("SELECT tipo_servicio FROM public.documentos_cortos_tipos_servicio WHERE documento_corto_id=$1::uuid ORDER BY tipo_servicio", [result.rows[0].documento_corto_id]),

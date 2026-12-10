@@ -22,19 +22,26 @@ La API usa el esquema existente `public.documentos_cortos`, `public.folios_fisic
 
 ### Crear hoja
 
-`POST /api/documentos-cortos` acepta:
+`POST /api/documentos-cortos` conserva el contrato anterior por `unidad_id` y acepta el nuevo modo de ingreso por serie:
 
 ```json
 {
   "folio_fisico": "AB - 001",
-  "unidad_id": "uuid",
-  "cliente_id": "uuid",
+  "numero_serie": "1HGBH41JXMN109186",
+  "numero_serie_confirmacion": "1HGBH41JXMN109186",
+  "unidad": { "tipo_camion": "Torton", "marca": null, "modelo": null, "anio": null, "placas": null, "color": null, "chasis": null },
   "observaciones": "Reparación de caja",
-  "fecha_documento": "2026-11-25"
+  "fecha_documento": "2026-11-25",
+  "tipos_servicio": ["reparacion"],
+  "recepcion": { "vendedor": "", "recibido_por": { "nombre": "Recepción" } }
 }
 ```
 
-`folio_fisico`, `unidad_id` son obligatorios. `cliente_id` es opcional y solo se usa como comprobación de consistencia con la unidad; no se almacena en `documentos_cortos`. `observaciones` y `fecha_documento` admiten `null`.
+En el modo nuevo son obligatorios `folio_fisico`, `numero_serie` y `numero_serie_confirmacion`. Ambos campos de serie deben contener manualmente el mismo valor alfanumérico (la API valida la coincidencia y normaliza a mayúsculas). No se permite combinar la captura por serie con `unidad_id`. El servidor busca la unidad bajo bloqueo transaccional: si existe, reutiliza el maestro sin reemplazar sus datos; si no, registra una unidad nueva con los datos descriptivos opcionales. El número de serie conserva su restricción de unicidad.
+
+El cliente es opcional. Puede enviarse `cliente_id` o `cliente_nuevo` (no ambos). Si la unidad existente ya tiene cliente, la relación se conserva y cualquier intento de reasignación se rechaza. Si no tiene cliente, el envío de uno requiere `asociar_cliente_a_unidad: true` y permiso `unidades.editar`; también puede omitirse y asociarse más adelante desde el directorio unificado. Clientes y unidades nuevos solo se registran mediante este endpoint, con permisos `clientes.crear`/`unidades.crear`; los endpoints de alta directa responden `403 intake_only_creation`. Consultar una unidad por serie requiere `unidades.consultar`; seleccionar un cliente existente requiere `clientes.consultar`. Una unidad inactiva requiere `reactivar_unidad: true` y `unidades.editar`.
+
+Unidad nueva, cliente nuevo (si se solicitó), Hoja de Ingreso, snapshot de recepción, inventario y clasificación de servicios se procesan en una sola transacción con el actor autenticado. Un error revierte la operación completa. `recepcion`, `inventario`, `tipos_servicio`, `observaciones` y `fecha_documento` son opcionales. La ruta anterior por `unidad_id` continúa disponible para integraciones existentes.
 
 El folio se valida con el formato de la tabla, se convierte a mayúsculas y se guarda con sus espacios internos de captura. La comparación se hace con `folio_fisico_normalizado` de PostgreSQL: elimina espacios y mantiene guiones. El trigger existente crea la reserva inicial. No se inserta directamente en `folios_fisicos_reservados`.
 

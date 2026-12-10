@@ -15,8 +15,8 @@ export interface ClienteRecord {
 
 export interface UnidadRecord {
   id: string;
-  cliente_id: string;
-  cliente_nombre: string;
+  cliente_id: string | null;
+  cliente_nombre: string | null;
   numero_serie: string;
   marca: string | null;
   modelo: string | null;
@@ -44,11 +44,12 @@ export interface ListFilters {
   activo: boolean | null;
 }
 
-export interface ClienteListFilters extends ListFilters {}
+export type ClienteListFilters = ListFilters;
 
 export interface UnidadListFilters extends ListFilters {
   cliente_id?: string;
   numero_serie?: string;
+  sin_cliente?: boolean;
 }
 
 export interface ClienteModuleContract {
@@ -70,8 +71,8 @@ export interface DocumentoCortoRecord {
   folio_fisico: string;
   folio_fisico_normalizado: string;
   unidad_id: string;
-  cliente_id: string;
-  cliente_nombre: string;
+  cliente_id: string | null;
+  cliente_nombre: string | null;
   numero_serie: string;
   estado_trabajo: "en_construccion" | "finalizado";
   finalizado_en: Date | string | null;

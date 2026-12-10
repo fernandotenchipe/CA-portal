@@ -25,9 +25,7 @@ function successfulDependencies(overrides: Partial<StorageSmokeDependencies> = {
   const bytes = Buffer.from(STORAGE_SMOKE_PNG_BASE64, "base64");
   return {
     async preflight() { return { conflicts: [] }; },
-    async createClient() { return { id: "client-synthetic" }; },
-    async createUnit() { return { id: "unit-synthetic" }; },
-    async createDocument() { return { id: "document-synthetic" }; },
+    async createIntake() { return { clientId: "client-synthetic", unitId: "unit-synthetic", documentId: "document-synthetic" }; },
     async createPng() { return new Blob([bytes], { type: "image/png" }); },
     async requestUpload() { return { evidenceId: "evidence-synthetic", uploadUrl: "https://project.supabase.co/storage/v1/object/upload/sign/ca-portal-evidencias/doc/file.png?token=private", storageToken: "storage-secret", uploadTicket: "ticket-secret" }; },
     async upload() {},
@@ -75,7 +73,7 @@ describe("prueba temporal de Supabase Storage", () => {
     let calls = 0;
     const dependencies = successfulDependencies({
       async preflight() { calls++; return { conflicts: [] }; },
-      async createClient() { calls++; return { id: "client" }; },
+      async createIntake() { calls++; return { clientId: "client", unitId: "unit", documentId: "document" }; },
     });
     await assert.rejects(runStorageSmoke(false, dependencies), /Confirma explícitamente/);
     assert.equal(calls, 0);
@@ -85,7 +83,7 @@ describe("prueba temporal de Supabase Storage", () => {
     let creations = 0;
     const dependencies = successfulDependencies({
       async preflight() { return { conflicts: ["folio/hoja"] }; },
-      async createClient() { creations++; return { id: "client" }; },
+      async createIntake() { creations++; return { clientId: "client", unitId: "unit", documentId: "document" }; },
     });
     await assert.rejects(runStorageSmoke(true, dependencies), (error) => error instanceof StorageSmokeConflict && error.conflicts[0] === "folio/hoja");
     assert.equal(creations, 0);
@@ -109,13 +107,12 @@ describe("prueba temporal de Supabase Storage", () => {
 
   it("reporta un fallo parcial sin filtrar errores que contengan URL o token", async () => {
     const dependencies = successfulDependencies({
-      async createUnit() { throw new Error("https://host.invalid/?token=very-secret"); },
+      async createIntake() { throw new Error("https://host.invalid/?token=very-secret"); },
     });
     await assert.rejects(runStorageSmoke(true, dependencies), (error) => {
       assert.ok(error instanceof StorageSmokeFailure);
-      assert.equal(error.failedStage, "unit");
-      assert.deepEqual(error.completedStages, ["preflight", "client"]);
-      assert.equal(error.ids.clientId, "client-synthetic");
+      assert.equal(error.failedStage, "document");
+      assert.deepEqual(error.completedStages, ["preflight"]);
       assert.equal(error.mayHaveWritten, true);
       assert.equal(error.message.includes("very-secret"), false);
       assert.equal(error.message.includes("host.invalid"), false);

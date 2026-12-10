@@ -32,7 +32,7 @@ export function emptyUnidadDraft(): UnidadDraft {
 
 export function unidadToDraft(unidad: Unidad): UnidadDraft {
   return {
-    cliente_id: unidad.cliente_id,
+    cliente_id: unidad.cliente_id ?? "",
     numero_serie: unidad.numero_serie,
     numero_serie_confirmacion: unidad.numero_serie,
     marca: unidad.marca ?? "",
@@ -85,6 +85,7 @@ export function toCreateUnidadPayload(draft: UnidadDraft): CreateUnidadPayload {
 
 export function toUpdateUnidadPayload(draft: UnidadDraft, original: Unidad): UpdateUnidadPayload {
   const changes: UpdateUnidadPayload = {};
+  if (original.cliente_id === null && draft.cliente_id) changes.cliente_id = draft.cliente_id;
   if (draft.numero_serie && normalizeSerial(draft.numero_serie) !== original.numero_serie) {
     changes.numero_serie = normalizeSerial(draft.numero_serie);
     changes.numero_serie_confirmacion = normalizeSerial(draft.numero_serie_confirmacion);

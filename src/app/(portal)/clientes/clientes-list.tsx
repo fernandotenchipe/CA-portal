@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { EmptyState, PageHeading } from "@/components/ui";
 import { usePortalAuth } from "@/components/portal-auth";
-import { ApiError, getClientes, type ApiPage, type Cliente } from "@/lib/api";
+import { ApiError, getAllUnidadesForCliente, getClientes, type ApiPage, type Cliente, type Unidad } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { Icon } from "@/components/icon";
 import { ClienteForm } from "@/components/cliente-form";
-import { canCreateCliente, canEditCliente } from "@/lib/clientes-form";
+import { canEditCliente } from "@/lib/clientes-form";
+import { canConsultUnidades } from "@/lib/unidades-form";
+import { canUseHojas } from "@/lib/hojas-form";
+import { UnidadIngresos } from "@/components/unidad-ingresos";
 
 const pageSize = 20;
 
@@ -24,7 +27,29 @@ function asApiError(error: unknown): ApiError {
     : new ApiError("No se pudo cargar la información de clientes.", 0);
 }
 
-export function ClientesList() {
+function ClienteUnidades({ clienteId, canConsultHistory }: { clienteId: string; canConsultHistory: boolean }) {
+  const [units, setUnits] = useState<Unidad[] | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const client = getSupabaseBrowserClient();
+    void Promise.resolve().then(async () => {
+      if (!client) throw new Error("auth");
+      const { data, error: sessionError } = await client.auth.getSession();
+      if (sessionError || !data.session?.access_token) throw new Error("session");
+      return getAllUnidadesForCliente({ accessToken: data.session.access_token, clienteId, signal: controller.signal });
+    }).then(setUnits).catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, [clienteId]);
+  if (error) return <p role="alert">No se pudieron cargar los vehículos asociados.</p>;
+  if (!units) return <p aria-live="polite">Cargando vehículos…</p>;
+  if (!units.length) return <p>Este cliente aún no tiene vehículos asociados.</p>;
+  return <div className="directory-associated-units">{units.map((unit) => <article className="directory-associated-unit" key={unit.id}>
+    <strong>{unit.numero_serie}</strong><span>{[unit.tipo_camion, unit.marca, unit.modelo, unit.anio && String(unit.anio), unit.placas && `Placas ${unit.placas}`, unit.color && `Color ${unit.color}`, unit.chasis && `Chasis ${unit.chasis}`].filter(Boolean).join(" · ") || "Sin datos descriptivos"}</span><UnidadIngresos unidad={unit} canConsultHistory={canConsultHistory} />
+  </article>)}</div>;
+}
+
+export function ClientesList({ embedded = false }: { embedded?: boolean }) {
   const router = useRouter();
   const { state: authState, signOut } = usePortalAuth();
   const [queryInput, setQueryInput] = useState("");
@@ -37,9 +62,11 @@ export function ClientesList() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCliente, setEditingCliente] = useState<Cliente | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [expandedClienteId, setExpandedClienteId] = useState<string | null>(null);
 
-  const canCreate = authState.status === "authenticated" && canCreateCliente(authState.profile.permisos);
   const canEdit = authState.status === "authenticated" && canEditCliente(authState.profile.permisos);
+  const canConsultUnits = authState.status === "authenticated" && canConsultUnidades(authState.profile.permisos);
+  const canConsultHistory = authState.status === "authenticated" && canUseHojas(authState.profile.permisos, authState.profile.rol.codigo, "consultar");
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -117,9 +144,7 @@ export function ClientesList() {
     const wasEditing = editingCliente !== null;
     setFormOpen(false);
     setEditingCliente(null);
-    setSuccessNotice(wasEditing
-      ? `Se actualizaron los datos de “${cliente.nombre}”.`
-      : `Se registró “${cliente.nombre}” correctamente.`);
+    setSuccessNotice(wasEditing ? `Se actualizaron los datos de “${cliente.nombre}”.` : null);
     setQueryInput("");
     setQuery("");
     setPageIndex(0);
@@ -129,12 +154,11 @@ export function ClientesList() {
 
   return (
     <>
-      <PageHeading
-        action={<button className="button-primary" disabled={!canCreate} onClick={() => { setEditingCliente(null); setSuccessNotice(null); setFormOpen(true); }} title={canCreate ? "Registrar un cliente" : "Tu cuenta no tiene permiso para registrar clientes"}><span aria-hidden="true">＋</span>Nuevo cliente</button>}
+      {!embedded && <PageHeading
         description="Consulta y organiza la información de las personas y empresas atendidas por el taller."
         eyebrow="Directorio"
         title="Clientes"
-      />
+      />}
       {successNotice && <div className="callout success-callout" role="status"><Icon name="check" size={16} /><span>{successNotice}</span><button aria-label="Cerrar confirmación" className="notice-dismiss" onClick={() => setSuccessNotice(null)} type="button"><Icon name="close" size={15} /></button></div>}
       <div className="toolbar-row">
         <label className="search-field">
@@ -169,15 +193,16 @@ export function ClientesList() {
                 <th scope="col">Correo</th>
                 <th scope="col">Estado</th>
                 <th scope="col">Registro</th>
+                <th scope="col">Vehículos</th>
                 <th scope="col">Acciones</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
-                <tr><td className="list-state-cell" colSpan={7}><span aria-label="Cargando clientes" className="table-loading"><i className="spinner" />Cargando clientes…</span></td></tr>
+                <tr><td className="list-state-cell" colSpan={8}><span aria-label="Cargando clientes" className="table-loading"><i className="spinner" />Cargando clientes…</span></td></tr>
               ) : error ? (
                 <tr>
-                  <td className="list-state-cell" colSpan={7}>
+                  <td className="list-state-cell" colSpan={8}>
                     <div className="list-error" role="alert">
                       <span className="empty-icon"><Icon name={error.status === 401 || error.status === 403 ? "shield" : "activity"} size={21} /></span>
                       <strong>{error.status === 401 ? "Sesión no disponible" : error.status === 403 ? "Acceso denegado" : "No se pudo cargar el listado"}</strong>
@@ -190,19 +215,20 @@ export function ClientesList() {
                 </tr>
               ) : result?.data.length ? (
                 result.data.map((cliente) => (
-                  <tr key={cliente.id}>
+                  <Fragment key={cliente.id}><tr>
                     <td><strong className="client-name">{cliente.nombre}</strong>{cliente.rfc && <span className="client-secondary">RFC: {cliente.rfc}</span>}</td>
                     <td>{cliente.razon_social || <span className="muted-value">—</span>}</td>
                     <td>{cliente.telefono || <span className="muted-value">—</span>}</td>
                     <td>{cliente.correo || <span className="muted-value">—</span>}</td>
                     <td><span className={`status-pill client-status ${cliente.activo ? "is-active" : "is-inactive"}`}><i className="status-dot" />{cliente.activo ? "Activo" : "Inactivo"}</span></td>
                     <td>{readableDate(cliente.creado_en)}</td>
+                    <td>{canConsultUnits ? <button aria-expanded={expandedClienteId === cliente.id} className="button-secondary row-edit-button" onClick={() => setExpandedClienteId((current) => current === cliente.id ? null : cliente.id)} type="button">{expandedClienteId === cliente.id ? "Ocultar" : "Ver vehículos"}</button> : <span className="muted-value">Sin permiso</span>}</td>
                     <td><button aria-label={`Editar ${cliente.nombre}`} className="button-secondary row-edit-button" disabled={!canEdit} onClick={() => { setEditingCliente(cliente); setSuccessNotice(null); setFormOpen(true); }} title={canEdit ? `Editar ${cliente.nombre}` : "Tu cuenta no tiene permiso para editar clientes"} type="button">Editar</button></td>
-                  </tr>
+                  </tr>{expandedClienteId === cliente.id && <tr><td className="directory-expansion-cell" colSpan={8}><ClienteUnidades clienteId={cliente.id} canConsultHistory={canConsultHistory} /></td></tr>}</Fragment>
                 ))
               ) : (
                 <tr>
-                  <td className="empty-cell" colSpan={7}>
+                  <td className="empty-cell" colSpan={8}>
                     <EmptyState
                       icon="users"
                       title={query ? "No encontramos clientes" : "Aún no hay clientes registrados"}
@@ -226,7 +252,7 @@ export function ClientesList() {
           </nav>
         )}
       </section>
-      {formOpen && <ClienteForm key={editingCliente?.id ?? "nuevo"} cliente={editingCliente ?? undefined} mode={editingCliente ? "edit" : "create"} onCancel={() => setFormOpen(false)} onSaved={handleSaved} />}
+      {formOpen && editingCliente && <ClienteForm key={editingCliente.id} cliente={editingCliente} mode="edit" onCancel={() => setFormOpen(false)} onSaved={handleSaved} />}
     </>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { createCliente, createDocumentoCorto, createUnidad, verifyAccessToken, type AuthProfile } from "@/lib/api";
+import { createDocumentoCorto, verifyAccessToken, type AuthProfile } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import {
   createStorageSmokeRunGuard,
@@ -290,31 +290,20 @@ export function StorageSmokeClient() {
           setConflicts(checked.conflicts);
           return { conflicts: checked.conflicts };
         },
-        createClient: async () => createCliente({ accessToken: auth.accessToken, payload: {
-          nombre: STORAGE_SMOKE_CANDIDATES.clientName,
-          razon_social: null,
-          rfc: null,
-          correo: null,
-          telefono: null,
-          activo: true,
-        } }),
-        createUnit: async (clientId) => createUnidad({ accessToken: auth.accessToken, payload: {
-          cliente_id: clientId,
+        createIntake: async () => {
+          const document = await createDocumentoCorto({ accessToken: auth.accessToken, payload: {
+          folio_fisico: STORAGE_SMOKE_CANDIDATES.documentFolio,
           numero_serie: STORAGE_SMOKE_CANDIDATES.unitSerial,
           numero_serie_confirmacion: STORAGE_SMOKE_CANDIDATES.unitSerial,
-          marca: "Prueba sintética",
-          modelo: "Storage 1x1",
-          anio: 2026,
-          placas: null,
-          activo: true,
-        } }),
-        createDocument: async (clientId, unitId) => createDocumentoCorto({ accessToken: auth.accessToken, payload: {
-          folio_fisico: STORAGE_SMOKE_CANDIDATES.documentFolio,
-          unidad_id: unitId,
-          cliente_id: clientId,
+          unidad: { tipo_camion: "Prueba sintética", marca: "Prueba sintética", modelo: "Storage 1x1", anio: 2026, placas: null, color: null, chasis: null },
+          cliente_nuevo: { nombre: STORAGE_SMOKE_CANDIDATES.clientName, razon_social: null, rfc: null, correo: null, telefono: null },
+          asociar_cliente_a_unidad: true,
           observaciones: "Registro sintético para prueba de Storage privada.",
           fecha_documento: "2026-12-01",
-        } }),
+          } });
+          if (!document.cliente_id || !document.unidad_id) throw new Error("intake_relation_missing");
+          return { clientId: document.cliente_id, unitId: document.unidad_id, documentId: document.id };
+        },
         createPng: async () => makeSyntheticPng(),
         requestUpload: async (documentId) => {
           const response = await apiJson<{ data: { evidencia_id: string; upload_url: string; token: string; upload_ticket: string } }>(`/documentos-cortos/${encodeURIComponent(documentId)}/evidencias/cargas`, auth.accessToken, "POST", {
@@ -376,7 +365,7 @@ export function StorageSmokeClient() {
       <section className="panel storage-smoke-panel" aria-labelledby="storage-smoke-effects-title">
         <div className="panel-header"><div><p>Antes de iniciar</p><h2 id="storage-smoke-effects-title">Efectos que dejará la prueba</h2></div></div>
         <div className="panel-body">
-          <p>Se crearán un cliente sintético, una unidad sintética, una Hoja Corta con reserva de folio, un objeto privado y sus metadatos de evidencia. Las operaciones de negocio dejarán auditoría. Nada se elimina automáticamente.</p>
+          <p>Se creará mediante Hoja de Ingreso una cadena sintética de cliente, unidad y hoja en una sola transacción; después se cargará un objeto privado y se guardarán sus metadatos. Las operaciones de negocio dejarán auditoría. Nada se elimina automáticamente.</p>
           <dl className="storage-smoke-candidates">
             <div><dt>Cliente</dt><dd>{STORAGE_SMOKE_CANDIDATES.clientName}</dd></div>
             <div><dt>Serie</dt><dd>{STORAGE_SMOKE_CANDIDATES.unitSerial}</dd></div>

@@ -22,13 +22,13 @@ export interface FabricationListRow {
   id: string; documento_corto_id: string; folio_digital: string; estado: "en_construccion" | "finalizado"; cancelada: boolean;
   creado_en: string; actualizado_en: string; revision_borrador: number; folio_fisico: string; estado_hoja: string;
   unidad_id: string; numero_serie: string; tipo_camion: string | null; marca: string | null; modelo: string | null;
-  anio: number | null; placas: string | null; color: string | null; chasis: string | null; cliente_id: string; cliente_nombre: string;
+  anio: number | null; placas: string | null; color: string | null; chasis: string | null; cliente_id: string | null; cliente_nombre: string | null;
   ultima_version: number | null;
 }
 
 export interface EligibleSheet {
-  documento_corto_id: string; folio_fisico: string; fecha_documento: string | null; unidad_id: string; cliente_id: string;
-  cliente_nombre: string; numero_serie: string; tipo_camion: string | null; marca: string | null; modelo: string | null;
+  documento_corto_id: string; folio_fisico: string; fecha_documento: string | null; unidad_id: string; cliente_id: string | null;
+  cliente_nombre: string | null; numero_serie: string; tipo_camion: string | null; marca: string | null; modelo: string | null;
   anio: number | null; placas: string | null; color: string | null; chasis: string | null;
 }
 
@@ -41,7 +41,7 @@ export interface FabricationEvidence {
 export interface FabricationOrder extends FabricationListRow {
   especificaciones_borrador: FabricationSpecs; finalizado_en: string | null; cancelado_en: string | null; motivo_cancelacion: string | null;
   hoja: { id: string; folio_fisico: string; fecha_documento: string | null; estado: string };
-  cliente: { id: string; nombre: string; razon_social: string | null };
+  cliente: { id: string | null; nombre: string | null; razon_social: string | null } | null;
   camion: { id: string; numero_serie: string; tipo_camion: string | null; marca: string | null; modelo: string | null; anio: number | null; placas: string | null; color: string | null; chasis: string | null };
   tipos_servicio: ServiceType[]; evidencias: FabricationEvidence[];
   ultima_version_detalle: { id: string; numero_version: number; revision_borrador: number; creada_en: string } | null;

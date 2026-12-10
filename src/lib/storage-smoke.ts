@@ -23,9 +23,7 @@ export const STORAGE_SMOKE_REQUIRED_PERMISSIONS = [
 
 export const STORAGE_SMOKE_STAGES = [
   { id: "preflight", label: "Preflight de registros" },
-  { id: "client", label: "Cliente sintético" },
-  { id: "unit", label: "Unidad sintética" },
-  { id: "document", label: "Hoja Corta sintética" },
+  { id: "document", label: "Hoja de Ingreso y registros relacionados (una transacción)" },
   { id: "png", label: "PNG sintético" },
   { id: "upload-request", label: "URL temporal de carga" },
   { id: "upload", label: "Carga privada" },
@@ -69,9 +67,7 @@ export interface StorageSmokeMetadata {
 
 export interface StorageSmokeDependencies {
   preflight(): Promise<{ conflicts: string[] }>;
-  createClient(): Promise<{ id: string }>;
-  createUnit(clientId: string): Promise<{ id: string }>;
-  createDocument(clientId: string, unitId: string): Promise<{ id: string }>;
+  createIntake(): Promise<{ clientId: string; unitId: string; documentId: string }>;
   createPng(): Promise<Blob>;
   requestUpload(documentId: string): Promise<StorageSmokeUploadRequest>;
   upload(upload: StorageSmokeUploadRequest, file: Blob): Promise<void>;
@@ -152,7 +148,7 @@ export class StorageSmokeFailure extends Error {
   }
 }
 
-const writeStages = new Set<StorageSmokeStageId>(["client", "unit", "document", "upload", "confirm"]);
+const writeStages = new Set<StorageSmokeStageId>(["document", "upload", "confirm"]);
 
 export function isStorageSmokeDevelopmentOnly(nodeEnv: string | undefined): boolean {
   return nodeEnv === "development";
@@ -249,9 +245,8 @@ export async function runStorageSmoke(
     const preflight = await stage("preflight", dependencies.preflight);
     if (preflight.conflicts.length) throw new StorageSmokeConflict(preflight.conflicts);
 
-    ids.clientId = (await stage("client", dependencies.createClient)).id;
-    ids.unitId = (await stage("unit", () => dependencies.createUnit(ids.clientId!))).id;
-    ids.documentId = (await stage("document", () => dependencies.createDocument(ids.clientId!, ids.unitId!))).id;
+    const intake = await stage("document", dependencies.createIntake);
+    Object.assign(ids, intake);
     const file = await stage("png", dependencies.createPng);
     if (file.size !== STORAGE_SMOKE_PNG_SIZE) {
       onStage("png", "failed");

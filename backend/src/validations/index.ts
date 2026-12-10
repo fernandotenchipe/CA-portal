@@ -26,7 +26,7 @@ export interface UnidadCreateInput {
   activo?: boolean;
 }
 
-export type UnidadUpdateInput = Omit<Partial<UnidadCreateInput>, "cliente_id">;
+export type UnidadUpdateInput = Omit<Partial<UnidadCreateInput>, "cliente_id"> & { cliente_id?: string };
 
 export interface ListQuery {
   q: string | null;
@@ -177,7 +177,7 @@ export function validateUnidadCreate(value: unknown): UnidadCreateInput {
 
 export function validateUnidadUpdate(value: unknown): UnidadUpdateInput {
   const input = objectValue(value);
-  allowKeys(input, ["numero_serie", "numero_serie_confirmacion", "marca", "modelo", "anio", "placas", "activo"]);
+  allowKeys(input, ["cliente_id", "numero_serie", "numero_serie_confirmacion", "marca", "modelo", "anio", "placas", "activo"]);
   if (Object.keys(input).length === 0) {
     throw new HttpError(400, "Envía al menos un campo para actualizar.", "empty_update");
   }
@@ -188,6 +188,7 @@ export function validateUnidadUpdate(value: unknown): UnidadUpdateInput {
   }
 
   const result: UnidadUpdateInput = {};
+  if (Object.hasOwn(input, "cliente_id")) result.cliente_id = validateUuid(String(input.cliente_id), "cliente_id");
   if (hasSerial) result.numero_serie = normalizeSerialPair(input.numero_serie, input.numero_serie_confirmacion);
   if (Object.hasOwn(input, "marca")) result.marca = optionalText(input.marca, "marca");
   if (Object.hasOwn(input, "modelo")) result.modelo = optionalText(input.modelo, "modelo");
@@ -225,8 +226,23 @@ export function parseListQuery(params: URLSearchParams): ListQuery {
 
 export interface DocumentoCreateInput {
   folio_fisico: string;
-  unidad_id: string;
+  unidad_id?: string;
+  numero_serie?: string;
+  numero_serie_confirmacion?: string;
+  unidad?: {
+    tipo_camion?: string | null;
+    marca?: string | null;
+    modelo?: string | null;
+    anio?: number | null;
+    placas?: string | null;
+    color?: string | null;
+    chasis?: string | null;
+  };
   cliente_id?: string;
+  cliente_nuevo?: Omit<ClienteCreateInput, "activo">;
+  asociar_cliente_a_unidad?: boolean;
+  reactivar_unidad?: boolean;
+  tipos_servicio?: Array<"fabricacion_nueva" | "reparacion" | "modificacion">;
   observaciones?: string | null;
   fecha_documento?: string | null;
   recepcion?: import("../modules/documentos/fisica-validation.js").ReceptionInput;
@@ -303,15 +319,53 @@ function optionalPositiveNumber(value: unknown, field: string, allowZero: boolea
 
 export function validateDocumentoCreate(value: unknown): DocumentoCreateInput {
   const input = objectValue(value);
-  allowKeys(input, ["folio_fisico", "unidad_id", "cliente_id", "observaciones", "fecha_documento", "recepcion", "inventario"]);
-  if (!Object.hasOwn(input, "folio_fisico") || !Object.hasOwn(input, "unidad_id")) {
-    throw new HttpError(422, "folio_fisico y unidad_id son obligatorios.", "required_field");
-  }
+  allowKeys(input, ["folio_fisico", "unidad_id", "numero_serie", "numero_serie_confirmacion", "unidad", "cliente_id", "cliente_nuevo", "asociar_cliente_a_unidad", "reactivar_unidad", "tipos_servicio", "observaciones", "fecha_documento", "recepcion", "inventario"]);
+  if (!Object.hasOwn(input, "folio_fisico")) throw new HttpError(422, "folio_fisico es obligatorio.", "required_field");
+  const serialInput = Object.hasOwn(input, "numero_serie") || Object.hasOwn(input, "numero_serie_confirmacion");
+  if (serialInput && Object.hasOwn(input, "unidad_id")) throw new HttpError(400, "No combines unidad_id con la captura del número de serie.", "ambiguous_unit_input");
+  if (!serialInput && !Object.hasOwn(input, "unidad_id")) throw new HttpError(422, "Captura el número de serie dos veces o indica unidad_id para el contrato anterior.", "required_field");
   const result: DocumentoCreateInput = {
     folio_fisico: normalizeFolioFisico(input.folio_fisico),
-    unidad_id: validateUuid(String(input.unidad_id), "unidad_id"),
   };
+  if (serialInput) {
+    if (!Object.hasOwn(input, "numero_serie") || !Object.hasOwn(input, "numero_serie_confirmacion")) {
+      throw new HttpError(422, "El número de serie y su confirmación son obligatorios.", "serial_confirmation_required");
+    }
+    result.numero_serie = normalizeSerialPair(input.numero_serie, input.numero_serie_confirmacion);
+    result.numero_serie_confirmacion = result.numero_serie;
+  } else {
+    result.unidad_id = validateUuid(String(input.unidad_id), "unidad_id");
+  }
   if (Object.hasOwn(input, "cliente_id")) result.cliente_id = validateUuid(String(input.cliente_id), "cliente_id");
+  if (Object.hasOwn(input, "cliente_nuevo")) {
+    const customer = objectValue(input.cliente_nuevo);
+    allowKeys(customer, ["nombre", "razon_social", "rfc", "correo", "telefono"]);
+    result.cliente_nuevo = validateClienteCreate(customer);
+  }
+  if (Object.hasOwn(input, "cliente_id") && Object.hasOwn(input, "cliente_nuevo")) {
+    throw new HttpError(422, "Selecciona un cliente existente o captura uno nuevo, no ambos.", "ambiguous_customer_input");
+  }
+  if (Object.hasOwn(input, "unidad")) {
+    const unit = objectValue(input.unidad);
+    allowKeys(unit, ["tipo_camion", "marca", "modelo", "anio", "placas", "color", "chasis"]);
+    result.unidad = {};
+    for (const field of ["tipo_camion", "marca", "modelo", "placas", "color", "chasis"] as const) {
+      if (Object.hasOwn(unit, field)) result.unidad[field] = optionalText(unit[field], "unidad." + field);
+    }
+    if (Object.hasOwn(unit, "anio")) result.unidad.anio = optionalYear(unit.anio);
+  }
+  if (Object.hasOwn(input, "asociar_cliente_a_unidad")) result.asociar_cliente_a_unidad = optionalBoolean(input.asociar_cliente_a_unidad, "asociar_cliente_a_unidad");
+  if (Object.hasOwn(input, "reactivar_unidad")) result.reactivar_unidad = optionalBoolean(input.reactivar_unidad, "reactivar_unidad");
+  if (Object.hasOwn(input, "tipos_servicio")) {
+    if (!Array.isArray(input.tipos_servicio)) throw new HttpError(422, "tipos_servicio debe ser una lista.", "invalid_service_types");
+    const allowed = new Set(["fabricacion_nueva", "reparacion", "modificacion"]);
+    if (input.tipos_servicio.some((type) => typeof type !== "string" || !allowed.has(type))) throw new HttpError(422, "tipo de servicio no válido.", "invalid_service_type");
+    if (new Set(input.tipos_servicio).size !== input.tipos_servicio.length) throw new HttpError(422, "tipos_servicio no admite duplicados.", "duplicate_service_type");
+    result.tipos_servicio = input.tipos_servicio as DocumentoCreateInput["tipos_servicio"];
+  }
+  if (!serialInput && (Object.hasOwn(input, "unidad") || Object.hasOwn(input, "cliente_nuevo") || Object.hasOwn(input, "reactivar_unidad") || Object.hasOwn(input, "asociar_cliente_a_unidad"))) {
+    throw new HttpError(400, "Los datos de unidad y cliente nuevos requieren captura por número de serie.", "invalid_intake_input");
+  }
   if (Object.hasOwn(input, "observaciones")) result.observaciones = optionalText(input.observaciones, "observaciones");
   if (Object.hasOwn(input, "fecha_documento")) result.fecha_documento = optionalDate(input.fecha_documento);
   if (Object.hasOwn(input, "recepcion")) result.recepcion = validateReceptionInput(input.recepcion);

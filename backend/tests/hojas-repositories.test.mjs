@@ -32,6 +32,43 @@ function poolWithHandler(handler) {
 }
 
 describe("Repositorios de hojas y trabajos con transacción auditada", () => {
+  it("crea unidad sin cliente, hoja, recepción y clasificación en una sola transacción auditada", async () => {
+    const intakeActor = { ...actor, permisos: ["documentos_cortos.crear", "unidades.consultar", "unidades.crear"] };
+    const pool = poolWithHandler((sql) => {
+      if (sql.includes("SELECT id,cliente_id,activo FROM public.unidades")) return { rows: [] };
+      if (sql.includes("INSERT INTO public.unidades")) return { rows: [{ id: unitId }] };
+      if (sql.includes("INSERT INTO public.documentos_cortos")) return { rows: [{ id: docId }] };
+      if (sql.includes("SELECT d.id") && sql.includes("WHERE d.id = $1::uuid")) return { rows: [{ ...documentRow, cliente_id: null, cliente_nombre: null }] };
+      return { rows: [] };
+    });
+    const result = await new DocumentoRepository(pool).create({
+      folio_fisico: "ING-100", numero_serie: "AB123", numero_serie_confirmacion: "AB123",
+      unidad: { marca: "Marca" }, tipos_servicio: ["reparacion"],
+    }, intakeActor);
+    assert.equal(result.cliente_id, null);
+    const unitInsert = pool.log.findIndex(({ sql }) => sql.includes("INSERT INTO public.unidades"));
+    const sheetInsert = pool.log.findIndex(({ sql }) => sql.includes("INSERT INTO public.documentos_cortos"));
+    const snapshot = pool.log.findIndex(({ sql }) => sql.includes("INSERT INTO public.documentos_cortos_recepcion"));
+    const service = pool.log.findIndex(({ sql }) => sql.includes("INSERT INTO public.documentos_cortos_tipos_servicio"));
+    assert.ok(unitInsert > 0 && sheetInsert > unitInsert && snapshot > sheetInsert && service > snapshot);
+    assert.ok(pool.log.some(({ sql, values }) => sql.includes("set_config('app.actor_tipo'") && values[0] === intakeActor.id));
+    assert.equal(pool.log.at(-2).sql, "COMMIT");
+  });
+
+  it("revierte la unidad recién creada si falla la creación de la Hoja de Ingreso", async () => {
+    const intakeActor = { ...actor, permisos: ["documentos_cortos.crear", "unidades.consultar", "unidades.crear"] };
+    const pool = poolWithHandler((sql) => {
+      if (sql.includes("SELECT id,cliente_id,activo FROM public.unidades")) return { rows: [] };
+      if (sql.includes("INSERT INTO public.unidades")) return { rows: [{ id: unitId }] };
+      if (sql.includes("INSERT INTO public.documentos_cortos")) throw new Error("folio conflict");
+      return { rows: [] };
+    });
+    await assert.rejects(new DocumentoRepository(pool).create({ folio_fisico: "ING-101", numero_serie: "AB124", numero_serie_confirmacion: "AB124" }, intakeActor), /folio conflict/);
+    assert.ok(pool.log.some(({ sql }) => sql.includes("INSERT INTO public.unidades")));
+    assert.equal(pool.log.at(-2).sql, "ROLLBACK");
+    assert.equal(pool.log.some(({ sql }) => sql === "COMMIT"), false);
+  });
+
   it("crea una hoja con la unidad/cliente correcto y deja reservas y auditoría al trigger", async () => {
     const pool = poolWithHandler((sql) => {
       if (sql.includes("SELECT cliente_id FROM public.unidades")) return { rows: [{ cliente_id: clientId }] };

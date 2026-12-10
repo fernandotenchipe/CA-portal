@@ -6,11 +6,11 @@ import { useEffect, useRef, useState } from "react";
 import { usePortalAuth } from "@/components/portal-auth";
 import { Icon } from "@/components/icon";
 import { InventoryCaptureList } from "@/components/inventory-capture-list";
-import { ApiError, createDocumentoCorto, getAllClientes, getAllUnidadesForCliente, getDocumentosCortos, getInventarioChecklists, type ApiPage, type ChecklistVersion, type Cliente, type DocumentoCorto, type Unidad } from "@/lib/api";
+import { ApiError, createDocumentoCorto, getAllClientes, getAllUnidadesForCliente, getDocumentosCortos, getInventarioChecklists, getUnidadByNumeroSerie, type ApiPage, type ChecklistVersion, type Cliente, type DocumentoCorto, type Unidad } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
-import { canUseHojas, createSubmissionGuard, emptyHojaDraft, emptyRecepcionDraft, mapHojaError, toCreateHojaPayload, toRecepcionPayload, unitsForCliente, validateHojaDraft, validateRecepcionDraft, type HojaDraft, type HojaField, type RecepcionDraft } from "@/lib/hojas-form";
+import { canUseHojas, createSubmissionGuard, emptyHojaIngresoDraft, emptyRecepcionDraft, intakeSerialsMatch, mapHojaError, normalizeIntakeSerial, toCreateHojaIngresoPayload, toRecepcionPayload, validateHojaIngresoDraft, validateRecepcionDraft, type HojaIngresoDraft, type HojaIngresoField, type RecepcionDraft } from "@/lib/hojas-form";
 import { createInventoryElementPayload, type AdditionalInventoryDraft, type InventarioDraft } from "@/lib/inventario-form";
-import { replaceSheetServiceTypes, SERVICE_OPTIONS, updateServiceTypes, type ServiceType } from "@/lib/fabricacion";
+import { SERVICE_OPTIONS, updateServiceTypes, type ServiceType } from "@/lib/fabricacion";
 
 const pageSize = 20;
 async function sessionToken() {
@@ -31,6 +31,11 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
   const role = state.status === "authenticated" ? state.profile.rol.codigo : "";
   const canConsult = canUseHojas(permissions, role, "consultar");
   const canCreate = canUseHojas(permissions, role, "crear");
+  const canConsultUnits = permissions.includes("unidades.consultar");
+  const canCreateUnits = permissions.includes("unidades.crear");
+  const canEditUnits = permissions.includes("unidades.editar");
+  const canConsultClients = permissions.includes("clientes.consultar");
+  const canCreateClients = permissions.includes("clientes.crear");
   const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
   const [clienteId, setClienteId] = useState("");
@@ -48,7 +53,10 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
   const [error, setError] = useState<ApiError | null>(null);
   const [formOpen, setFormOpen] = useState(createPage);
   const [saving, setSaving] = useState(false);
-  const [draft, setDraft] = useState<HojaDraft>(emptyHojaDraft());
+  const [draft, setDraft] = useState<HojaIngresoDraft>(emptyHojaIngresoDraft());
+  const [lookupUnit, setLookupUnit] = useState<Unidad | null>(null);
+  const [lookupStatus, setLookupStatus] = useState<"idle" | "checking" | "found" | "new" | "error">("idle");
+  const [lookupError, setLookupError] = useState("");
   const [receptionDraft, setReceptionDraft] = useState<RecepcionDraft>(emptyRecepcionDraft());
   const [checklistVersionId, setChecklistVersionId] = useState("");
   const [serviceTypes, setServiceTypes] = useState<ServiceType[]>([]);
@@ -60,7 +68,7 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
   const [showAdditionalForm, setShowAdditionalForm] = useState(false);
   const [createOutcomeUnknown, setCreateOutcomeUnknown] = useState(false);
   const [checkingCreateOutcome, setCheckingCreateOutcome] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<Partial<Record<HojaField, string>>>({});
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<HojaIngresoField, string>>>({});
   const [formError, setFormError] = useState("");
   const [receptionError, setReceptionError] = useState("");
   const [success, setSuccess] = useState("");
@@ -86,7 +94,7 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
   }, [query, clienteId, unidadId, estado, pageIndex, refresh, createPage]);
 
   useEffect(() => {
-    if (!canConsult) return;
+    if (!canConsult || !canConsultClients) return;
     const controller = new AbortController(); let active = true;
     async function loadOptions() {
       setLoadingOptions(true);
@@ -95,7 +103,7 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
       finally { if (active) setLoadingOptions(false); }
     }
     void loadOptions(); return () => { active = false; controller.abort(); };
-  }, [canConsult, refresh]);
+  }, [canConsult, canConsultClients, refresh]);
 
   useEffect(() => {
     if (!formOpen || !canConsult) return;
@@ -117,31 +125,54 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
   }, [formOpen, canConsult]);
 
   useEffect(() => {
-    if (!clienteId && !formOpen) return;
-    const targetClient = formOpen ? draft.cliente_id : clienteId;
-    if (!targetClient) return;
+    if (formOpen || !clienteId) return;
     const controller = new AbortController(); let active = true;
     async function loadUnits() {
-      try { const { accessToken } = await sessionToken(); const rows = await getAllUnidadesForCliente({ accessToken, clienteId: targetClient, signal: controller.signal }); if (active) setUnidades(rows); }
+      try { const { accessToken } = await sessionToken(); const rows = await getAllUnidadesForCliente({ accessToken, clienteId, signal: controller.signal }); if (active) setUnidades(rows); }
       catch { if (active) setUnidades([]); }
     }
     void loadUnits(); return () => { active = false; controller.abort(); };
-  }, [clienteId, formOpen, draft.cliente_id]);
+  }, [clienteId, formOpen]);
+
+  useEffect(() => {
+    if (!createPage || !draft.numero_serie || !draft.numero_serie_confirmacion
+      || !intakeSerialsMatch(draft.numero_serie, draft.numero_serie_confirmacion) || !canConsultUnits) return;
+    const controller = new AbortController(); let active = true;
+    const timer = window.setTimeout(() => {
+      setLookupUnit(null); setLookupStatus("checking"); setLookupError("");
+      void (async () => {
+        try {
+          const { accessToken } = await sessionToken();
+          const unit = await getUnidadByNumeroSerie({ accessToken, numeroSerie: normalizeIntakeSerial(draft.numero_serie), signal: controller.signal });
+          if (active) { setLookupUnit(unit); setLookupStatus(unit ? "found" : "new"); }
+        } catch (cause) {
+          if (active && !controller.signal.aborted) {
+            setLookupStatus("error");
+            setLookupError(cause instanceof ApiError ? cause.message : "No se pudo consultar el directorio de unidades.");
+          }
+        }
+      })();
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); controller.abort(); };
+  }, [createPage, canConsultUnits, draft.numero_serie, draft.numero_serie_confirmacion]);
 
   async function reload() {
     if (error?.status === 401) { await signOut(); router.replace("/login"); return; }
     setRefresh((value) => value + 1);
   }
   function resetFilters() { setQueryInput(""); setQuery(""); setClienteId(""); setUnidadId(""); setEstado(""); setPageIndex(0); }
-  function closeForm(force = false) { if (saving && !force) return; if (createPage) { router.push("/hojas-de-trabajo"); return; } setFormOpen(false); setDraft(emptyHojaDraft()); setReceptionDraft(emptyRecepcionDraft()); setChecklistVersionId(""); setServiceTypes([]); setCreatedSheetId(""); setInventoryDrafts({}); setAdditionalInventory([]); setAdditionalInput({ codigo: "", etiqueta: "" }); setAdditionalError(""); setShowAdditionalForm(false); setCreateOutcomeUnknown(false); setCheckingCreateOutcome(false); setFieldErrors({}); setFormError(""); setReceptionError(""); }
+  function closeForm(force = false) { if (saving && !force) return; if (createPage) { router.push("/hojas-de-trabajo"); return; } setFormOpen(false); setDraft(emptyHojaIngresoDraft()); setLookupUnit(null); setLookupStatus("idle"); setLookupError(""); setReceptionDraft(emptyRecepcionDraft()); setChecklistVersionId(""); setServiceTypes([]); setCreatedSheetId(""); setInventoryDrafts({}); setAdditionalInventory([]); setAdditionalInput({ codigo: "", etiqueta: "" }); setAdditionalError(""); setShowAdditionalForm(false); setCreateOutcomeUnknown(false); setCheckingCreateOutcome(false); setFieldErrors({}); setFormError(""); setReceptionError(""); }
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (saving || createdSheetId || !submissionGuard.current.acquire()) return;
-    const errors = validateHojaDraft(draft); const physicalError = validateRecepcionDraft(receptionDraft); setFieldErrors(errors); setFormError(""); setReceptionError(physicalError ?? "");
-    if (Object.keys(errors).length || physicalError) { submissionGuard.current.release(); return; }
+    const errors = validateHojaIngresoDraft(draft, lookupStatus, lookupUnit); const physicalError = validateRecepcionDraft(receptionDraft); setFieldErrors(errors); setFormError(""); setReceptionError(physicalError ?? "");
+    if (lookupStatus === "new" && !canCreateUnits) { setFormError("La unidad no existe. Tu cuenta necesita unidades.crear para registrarla desde este ingreso."); }
+    if (lookupUnit && !lookupUnit.activo && !canEditUnits) { setFormError("La unidad está inactiva. Solicita su reactivación a un usuario con permiso unidades.editar."); }
+    if (Object.keys(errors).length || physicalError || (lookupStatus === "new" && !canCreateUnits) || (lookupUnit && !lookupUnit.activo && (!canEditUnits || !draft.reactivar_unidad)) || (lookupUnit?.cliente_id === null && draft.modo_cliente !== "ninguno" && (!canEditUnits || !draft.asociar_cliente_a_unidad))) { submissionGuard.current.release(); return; }
     setSaving(true);
     try {
       const { accessToken } = await sessionToken();
-      const payload = toCreateHojaPayload(draft);
+      const payload = toCreateHojaIngresoPayload(draft, lookupUnit);
+      payload.tipos_servicio = serviceTypes;
       const reception = toRecepcionPayload(receptionDraft);
       if (reception) payload.recepcion = reception;
       if (checklistVersionId) {
@@ -150,17 +181,7 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
         payload.inventario = { checklist_version_id: checklistVersionId, elementos: createInventoryElementPayload(selectedChecklist.elementos, inventoryDrafts, additionalInventory) };
       }
       const created = await createDocumentoCorto({ accessToken, payload });
-      if (serviceTypes.length) {
-        try {
-          await replaceSheetServiceTypes({ accessToken, sheetId: created.id, types: serviceTypes });
-        } catch (cause) {
-          setCreatedSheetId(created.id);
-          setSuccess("La Hoja " + created.folio_fisico + " se creó; la clasificación de servicios no se guardó.");
-          setFormError("La Hoja ya existe. No vuelvas a enviar la creación. Abre el registro para reintentar únicamente la clasificación: " + mapHojaError(cause, "edit").message);
-          return;
-        }
-      }
-      setCreateOutcomeUnknown(false); setSuccess(`La hoja ${created.folio_fisico} quedó registrada${checklistVersionId ? " con su inventario" : ""}.`);
+      setCreateOutcomeUnknown(false); setSuccess(`La Hoja de Ingreso ${created.folio_fisico} quedó registrada${checklistVersionId ? " con su inventario" : ""}.`);
       if (createPage) { router.replace("/hojas-de-trabajo"); return; }
       closeForm(true); resetFilters(); setResult(null); setRefresh((value) => value + 1);
     } catch (cause) {
@@ -194,19 +215,26 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
     setAdditionalInventory((current) => [...current, { id, codigo: additionalInput.codigo.trim(), etiqueta: additionalInput.etiqueta.trim(), estado_codigo: null, observaciones: "" }]);
     setAdditionalInput({ codigo: "", etiqueta: "" }); setAdditionalError(""); setShowAdditionalForm(false);
   }
-  function setField<K extends HojaField>(field: K, value: HojaDraft[K]) { setDraft((current) => ({ ...current, [field]: value })); setFieldErrors((current) => ({ ...current, [field]: undefined })); }
+  function setField<K extends keyof HojaIngresoDraft>(field: K, value: HojaIngresoDraft[K]) { setDraft((current) => ({ ...current, [field]: value })); setFieldErrors((current) => ({ ...current, [field]: undefined })); }
+  function setVehicleField(field: keyof HojaIngresoDraft["unidad"], value: string) {
+    setDraft((current) => ({ ...current, unidad: { ...current.unidad, [field]: value } }));
+    setFieldErrors((current) => ({ ...current, unidad_anio: undefined }));
+  }
+  function setNewCustomerField(field: keyof HojaIngresoDraft["cliente_nuevo"], value: string) {
+    setDraft((current) => ({ ...current, cliente_nuevo: { ...current.cliente_nuevo, [field]: value } }));
+    setFieldErrors((current) => ({ ...current, cliente_nuevo: undefined }));
+  }
   function setReceptionField<K extends keyof RecepcionDraft>(field: K, value: RecepcionDraft[K]) { setReceptionDraft((current) => ({ ...current, [field]: value })); setReceptionError(""); }
-  const selectedClient = clientes.find((cliente) => cliente.id === draft.cliente_id);
-  const selectedUnit = unidades.find((unidad) => unidad.id === draft.unidad_id);
+  const selectedUnit = lookupUnit;
   const selectedChecklist = checklists.find((version) => version.id === checklistVersionId);
 
-  if (!canConsult) return <section className="panel access-denied"><Icon name="shield" size={24} /><h2>Sin permiso para consultar hojas de trabajo</h2><p>Se requiere “documentos_cortos.consultar” y un rol autorizado.</p></section>;
+  if (!canConsult) return <section className="panel access-denied"><Icon name="shield" size={24} /><h2>Sin permiso para consultar Hojas de Ingreso</h2><p>Se requiere “documentos_cortos.consultar” y un rol autorizado.</p></section>;
   const totalPages = result ? Math.ceil(result.total / pageSize) : 0;
   const setFilter = (callback: () => void) => { callback(); setPageIndex(0); };
 
   return <>
     {!createPage && <>
-    <div className="page-heading"><div><p className="page-eyebrow">Operación de taller</p><h1 className="page-title">Hojas de trabajo</h1><p className="page-subtitle">Consulta y administra las hojas cortas de fabricación y reparación.</p></div><Link aria-disabled={!canCreate} className={`button-primary${canCreate ? "" : " is-disabled"}`} href={canCreate ? "/hojas-de-trabajo/nueva" : "/hojas-de-trabajo"} onClick={(event) => { if (!canCreate) event.preventDefault(); }} title={canCreate ? "Registrar una hoja de trabajo" : "Tu cuenta no tiene permiso para registrar hojas"}><Icon name="plus" size={16} />Nueva hoja</Link></div>
+    <div className="page-heading"><div><p className="page-eyebrow">Operación de taller</p><h1 className="page-title">Hojas de ingreso</h1><p className="page-subtitle">Consulta y administra los ingresos de camiones para fabricación y reparación.</p></div><Link aria-disabled={!canCreate} className={`button-primary${canCreate ? "" : " is-disabled"}`} href={canCreate ? "/hojas-de-trabajo/nueva" : "/hojas-de-trabajo"} onClick={(event) => { if (!canCreate) event.preventDefault(); }} title={canCreate ? "Registrar una Hoja de Ingreso" : "Tu cuenta no tiene permiso para registrar ingresos"}><Icon name="plus" size={16} />Nueva Hoja de Ingreso</Link></div>
     {success && <div className="callout success-callout" role="status"><Icon name="check" size={16} /><span>{success}</span><button aria-label="Cerrar confirmación" className="notice-dismiss" onClick={() => setSuccess("")} type="button"><Icon name="close" size={15} /></button></div>}
     <div className="toolbar-row hoja-toolbar">
       <label className="search-field"><Icon name="search" size={16} /><input aria-label="Buscar hoja por folio, cliente o unidad" onChange={(event) => setQueryInput(event.currentTarget.value)} placeholder="Buscar folio, cliente o unidad" type="search" value={queryInput} /></label>
@@ -222,19 +250,30 @@ export function HojasList({ createPage = false }: { createPage?: boolean }) {
         {loading ? <tr><td className="list-state-cell" colSpan={6}><span className="table-loading"><i className="spinner" />Cargando hojas…</span></td></tr>
           : error ? <tr><td className="list-state-cell" colSpan={6}><div className="list-error" role="alert"><Icon name={error.status === 403 ? "shield" : "info"} size={23} /><strong>{error.status === 401 ? "La sesión venció" : error.status === 403 ? "Acceso denegado" : "No se pudo cargar el directorio"}</strong><p>{error.message}</p><button className="button-primary" onClick={() => void reload()} type="button">{error.status === 401 ? "Ir al inicio de sesión" : "Reintentar"}</button></div></td></tr>
             : !result?.data.length ? <tr><td className="list-state-cell" colSpan={6}><div className="empty-state"><span className="empty-icon"><Icon name="clipboard" size={22} /></span><strong>{query || clienteId || unidadId || estado ? "No se encontraron hojas" : "Aún no hay hojas registradas"}</strong><p>{query || clienteId || unidadId || estado ? "Cambia la búsqueda o los filtros para revisar otros resultados." : "Al registrar la primera hoja, aparecerá aquí vinculada a su cliente y unidad."}</p></div></td></tr>
-              : result.data.map((documento) => <tr key={documento.id}><td><span className="unit-serial">{documento.folio_fisico}</span>{documento.cancelado_en && <span className="client-secondary">Cancelada</span>}</td><td><span className="client-name">{documento.cliente_nombre}</span></td><td><span className="client-name">{documento.numero_serie}</span></td><td><span className={`status-pill hoja-state ${documento.estado_trabajo === "finalizado" ? "is-done" : "is-progress"}`}><i className="status-dot" />{documento.estado_trabajo === "finalizado" ? "Finalizada" : "En construcción"}</span></td><td>{dateLabel(documento.fecha_documento ?? documento.creado_en)}</td><td><Link className="button-secondary row-edit-button" href={`/hojas-de-trabajo/${documento.id}`}>Abrir hoja</Link></td></tr>)}
+              : result.data.map((documento) => <tr key={documento.id}><td><span className="unit-serial">{documento.folio_fisico}</span>{documento.cancelado_en && <span className="client-secondary">Cancelada</span>}</td><td><span className="client-name">{documento.cliente_nombre || "Sin cliente asociado"}</span></td><td><span className="client-name">{documento.numero_serie}</span></td><td><span className={`status-pill hoja-state ${documento.estado_trabajo === "finalizado" ? "is-done" : "is-progress"}`}><i className="status-dot" />{documento.estado_trabajo === "finalizado" ? "Finalizada" : "En construcción"}</span></td><td>{dateLabel(documento.fecha_documento ?? documento.creado_en)}</td><td><Link className="button-secondary row-edit-button" href={`/hojas-de-trabajo/${documento.id}`}>Abrir hoja</Link></td></tr>)}
       </tbody></table></div>
       {result && !error && <div className="pagination-row"><p className="pagination-summary">Mostrando <strong>{result.data.length ? result.offset + 1 : 0}–{Math.min(result.offset + result.data.length, result.total)}</strong> de <strong>{result.total}</strong></p><div className="pagination-controls"><button className="button-secondary" disabled={pageIndex === 0 || loading} onClick={() => setPageIndex((value) => value - 1)} type="button">Anterior</button><span className="page-number">{totalPages ? `${pageIndex + 1} / ${totalPages}` : "0 / 0"}</span><button className="button-secondary" disabled={pageIndex + 1 >= totalPages || loading} onClick={() => setPageIndex((value) => value + 1)} type="button">Siguiente</button></div></div>}
     </section>
     </>}
-    {formOpen && <div className={createPage ? "hoja-create-page" : "dialog-backdrop"} role={createPage ? undefined : "presentation"}><section aria-labelledby="hoja-form-title" aria-modal={createPage ? undefined : true} className={createPage ? "hoja-create-surface" : "cliente-dialog hoja-dialog"} role={createPage ? undefined : "dialog"}><header className={createPage ? "hoja-create-header" : "cliente-dialog-header"}><div>{createPage && <Link className="hoja-create-back" href="/hojas-de-trabajo">← Volver a hojas</Link>}<p className="page-eyebrow">Operación de taller · Hoja física</p><h2 id="hoja-form-title">Nueva hoja corta</h2><p>Captura datos generales, recepción y accesorios en una sola pantalla.</p></div>{!createPage && <button aria-label="Cerrar formulario" className="icon-button" disabled={saving || checkingCreateOutcome} onClick={() => closeForm()} type="button"><Icon name="close" size={18} /></button>}</header>
+    {formOpen && <div className={createPage ? "hoja-create-page" : "dialog-backdrop"} role={createPage ? undefined : "presentation"}><section aria-labelledby="hoja-form-title" aria-modal={createPage ? undefined : true} className={createPage ? "hoja-create-surface" : "cliente-dialog hoja-dialog"} role={createPage ? undefined : "dialog"}><header className={createPage ? "hoja-create-header" : "cliente-dialog-header"}><div>{createPage && <Link className="hoja-create-back" href="/hojas-de-trabajo">← Volver a Hojas de Ingreso</Link>}<p className="page-eyebrow">Operación de taller · Recepción</p><h2 id="hoja-form-title">Nueva Hoja de Ingreso</h2><p>Captura en una sola pantalla los datos de ingreso, recepción y accesorios.</p></div>{!createPage && <button aria-label="Cerrar formulario" className="icon-button" disabled={saving || checkingCreateOutcome} onClick={() => closeForm()} type="button"><Icon name="close" size={18} /></button>}</header>
       <form className={createPage ? "hoja-create-form" : ""} noValidate onSubmit={(event) => void submit(event)}><div className={`cliente-form-fields hoja-form-fields${createPage ? " hoja-create-fields" : ""}`}>
-        {createPage && <div className="hoja-form-section-heading hoja-wide"><span>A · Datos generales</span><small>Folio, fecha, cliente y unidad</small></div>}
+        {createPage && <div className="hoja-form-section-heading hoja-wide"><span>A · Datos generales</span><small>Folio, fecha, serie, cliente opcional y camión</small></div>}
         <div className="cliente-form-field"><label htmlFor="hoja-folio">Folio físico <span className="field-requirement">Obligatorio</span></label><input aria-describedby={fieldErrors.folio_fisico ? "hoja-folio-error" : "hoja-folio-hint"} aria-invalid={Boolean(fieldErrors.folio_fisico)} autoComplete="off" id="hoja-folio" onChange={(event) => setField("folio_fisico", event.currentTarget.value)} placeholder="Ej. AG-0249" value={draft.folio_fisico} /><small className="field-hint" id="hoja-folio-hint">Se guarda en mayúsculas, sin espacios y conserva los guiones.</small>{fieldErrors.folio_fisico && <small className="field-error" id="hoja-folio-error">{fieldErrors.folio_fisico}</small>}</div>
         <div className="cliente-form-field"><label htmlFor="hoja-fecha">Fecha de la hoja <span className="field-requirement">Opcional</span></label><input id="hoja-fecha" onChange={(event) => setField("fecha_documento", event.currentTarget.value)} type="date" value={draft.fecha_documento} />{fieldErrors.fecha_documento && <small className="field-error">{fieldErrors.fecha_documento}</small>}</div>
-        <div className="cliente-form-field"><label htmlFor="hoja-cliente">Cliente <span className="field-requirement">Obligatorio</span></label><select aria-invalid={Boolean(fieldErrors.cliente_id)} disabled={loadingOptions} id="hoja-cliente" onChange={(event) => { setField("cliente_id", event.currentTarget.value); setField("unidad_id", ""); }} value={draft.cliente_id}><option value="">{loadingOptions ? "Cargando clientes…" : "Selecciona un cliente"}</option>{clientes.map((cliente) => <option key={cliente.id} value={cliente.id}>{cliente.nombre}</option>)}</select>{fieldErrors.cliente_id && <small className="field-error">{fieldErrors.cliente_id}</small>}</div>
-        <div className="cliente-form-field"><label htmlFor="hoja-unidad">Unidad <span className="field-requirement">Obligatoria</span></label><select aria-invalid={Boolean(fieldErrors.unidad_id)} disabled={!draft.cliente_id} id="hoja-unidad" onChange={(event) => setField("unidad_id", event.currentTarget.value)} value={draft.unidad_id}><option value="">{draft.cliente_id ? "Selecciona una unidad" : "Primero selecciona un cliente"}</option>{unitsForCliente(unidades, draft.cliente_id).map((unidad) => <option key={unidad.id} value={unidad.id}>{unidad.numero_serie} · {[unidad.marca, unidad.modelo].filter(Boolean).join(" ") || "Camión"}</option>)}</select>{fieldErrors.unidad_id && <small className="field-error">{fieldErrors.unidad_id}</small>}</div>
-        {selectedClient && selectedUnit && <div className="hoja-master-preview hoja-wide" aria-live="polite"><div className="hoja-master-preview-title"><strong>B · Datos maestros vinculados</strong><small>Vista informativa · el backend conservará una copia histórica al guardar</small></div><div className="hoja-master-preview-grid"><span><b>Cliente</b>{selectedClient.nombre}</span><span><b>Teléfono</b>{selectedClient.telefono || "Sin registrar"}</span><span><b>Correo</b>{selectedClient.correo || "Sin registrar"}</span><span><b>Número de serie</b>{selectedUnit.numero_serie}</span><span><b>Tipo de camión</b>{selectedUnit.tipo_camion || "Sin registrar"}</span><span><b>Marca</b>{selectedUnit.marca || "Sin registrar"}</span><span><b>Modelo</b>{selectedUnit.modelo || "Sin registrar"}</span><span><b>Año</b>{selectedUnit.anio ?? "Sin registrar"}</span><span><b>Placas</b>{selectedUnit.placas || "Sin registrar"}</span><span><b>Color</b>{selectedUnit.color || "Sin registrar"}</span><span><b>Chasis</b>{selectedUnit.chasis || "Sin registrar"}</span></div></div>}
+        <div className="hoja-form-section-heading hoja-wide"><span>B · Identificación del camión</span><small>Datos maestros vinculados · escribe la serie dos veces; la segunda captura habilita la búsqueda</small></div>
+        <div className="cliente-form-field"><label htmlFor="hoja-serie">Número de serie <span className="field-requirement">Obligatorio</span></label><input aria-describedby={fieldErrors.numero_serie ? "hoja-serie-error" : "hoja-serie-hint"} aria-invalid={Boolean(fieldErrors.numero_serie)} autoCapitalize="characters" autoComplete="new-password" autoCorrect="off" id="hoja-serie" maxLength={80} name="ingreso-serie-manual" onChange={(event) => { const value = event.currentTarget.value; setField("numero_serie", value); setField("numero_serie_confirmacion", ""); setField("reactivar_unidad", false); setField("asociar_cliente_a_unidad", false); setLookupUnit(null); setLookupStatus("idle"); setLookupError(""); }} onCopy={(event) => event.preventDefault()} onCut={(event) => event.preventDefault()} onDragOver={(event) => event.preventDefault()} onDragStart={(event) => event.preventDefault()} onDrop={(event) => event.preventDefault()} onKeyDown={(event) => { if (((event.ctrlKey || event.metaKey) && ["c", "x", "v"].includes(event.key.toLowerCase())) || (event.shiftKey && event.key === "Insert")) event.preventDefault(); }} onPaste={(event) => event.preventDefault()} placeholder="Ej. 1HGBH41JXMN109186" spellCheck={false} value={draft.numero_serie} /><small className="field-hint" id="hoja-serie-hint">Captura manualmente letras y números. Copiar, cortar, pegar y arrastrar están bloqueados.</small>{fieldErrors.numero_serie && <small className="field-error" id="hoja-serie-error">{fieldErrors.numero_serie}</small>}</div>
+        <div className="cliente-form-field"><label htmlFor="hoja-serie-confirmacion">Confirmar número de serie <span className="field-requirement">Obligatorio</span></label><input aria-describedby={fieldErrors.numero_serie_confirmacion ? "hoja-serie-confirmacion-error" : undefined} aria-invalid={Boolean(fieldErrors.numero_serie_confirmacion)} autoCapitalize="characters" autoComplete="new-password" autoCorrect="off" id="hoja-serie-confirmacion" maxLength={80} name="ingreso-serie-confirmacion-manual" onChange={(event) => { const value = event.currentTarget.value; setField("numero_serie_confirmacion", value); setLookupUnit(null); setLookupStatus("idle"); setLookupError(""); }} onCopy={(event) => event.preventDefault()} onCut={(event) => event.preventDefault()} onDragOver={(event) => event.preventDefault()} onDragStart={(event) => event.preventDefault()} onDrop={(event) => event.preventDefault()} onKeyDown={(event) => { if (((event.ctrlKey || event.metaKey) && ["c", "x", "v"].includes(event.key.toLowerCase())) || (event.shiftKey && event.key === "Insert")) event.preventDefault(); }} onPaste={(event) => event.preventDefault()} placeholder="Vuelve a escribir el número" spellCheck={false} value={draft.numero_serie_confirmacion} />{fieldErrors.numero_serie_confirmacion && <small className="field-error" id="hoja-serie-confirmacion-error">{fieldErrors.numero_serie_confirmacion}</small>}</div>
+        {lookupStatus === "checking" && <p aria-live="polite" className="field-hint hoja-wide">Verificando el número de serie en el directorio…</p>}
+        {lookupError && <p className="field-error hoja-wide" role="alert">{lookupError}</p>}
+        {lookupStatus === "found" && selectedUnit && <section aria-live="polite" className="hoja-master-preview hoja-wide"><div className="hoja-master-preview-title"><strong>Unidad registrada · {selectedUnit.activo ? "Activa" : "Inactiva"}</strong><small>Se usará esta unidad sin alterar sus datos descriptivos.</small></div><div className="hoja-master-preview-grid"><span><b>Número de serie</b>{selectedUnit.numero_serie}</span><span><b>Cliente asociado</b>{selectedUnit.cliente_nombre || "Sin cliente asociado"}</span><span><b>Tipo de camión</b>{selectedUnit.tipo_camion || "Sin registrar"}</span><span><b>Marca</b>{selectedUnit.marca || "Sin registrar"}</span><span><b>Modelo</b>{selectedUnit.modelo || "Sin registrar"}</span><span><b>Año</b>{selectedUnit.anio ?? "Sin registrar"}</span><span><b>Placas</b>{selectedUnit.placas || "Sin registrar"}</span><span><b>Color</b>{selectedUnit.color || "Sin registrar"}</span><span><b>Chasis</b>{selectedUnit.chasis || "Sin registrar"}</span></div>{!selectedUnit.activo && canEditUnits && <label className="cliente-active-control"><input checked={draft.reactivar_unidad} onChange={(event) => { const checked = event.currentTarget.checked; setField("reactivar_unidad", checked); }} type="checkbox" /><span><strong>Solicitar reactivación y continuar</strong><small>La operación requiere el permiso unidades.editar y quedará auditada.</small></span></label>}{!selectedUnit.activo && !canEditUnits && <p className="field-error">La unidad está inactiva. Solicita la reactivación a un usuario autorizado.</p>}</section>}
+        {lookupStatus === "new" && <><div className="hoja-form-section-heading hoja-wide"><span>C · Datos de la nueva unidad</span><small>Opcionales · se guardarán en el directorio de Unidades</small></div>{!canCreateUnits && <p className="field-error hoja-wide">No se encontró la unidad. Tu cuenta necesita unidades.crear para registrarla desde esta pantalla.</p>}{(["tipo_camion", "marca", "modelo", "anio", "placas", "color", "chasis"] as const).map((field) => <div className="cliente-form-field" key={field}><label htmlFor={"intake-unit-" + field}>{({ tipo_camion: "Tipo de camión", marca: "Marca", modelo: "Modelo", anio: "Año", placas: "Placas", color: "Color", chasis: "Chasis" })[field]} <span className="field-requirement">Opcional</span></label><input aria-invalid={field === "anio" && Boolean(fieldErrors.unidad_anio)} id={"intake-unit-" + field} inputMode={field === "anio" ? "numeric" : undefined} maxLength={field === "anio" ? 4 : 100} onChange={(event) => { const value = event.currentTarget.value; setVehicleField(field, value); }} value={draft.unidad[field]} />{field === "anio" && fieldErrors.unidad_anio && <small className="field-error">{fieldErrors.unidad_anio}</small>}</div>)}</>}
+        <div className="hoja-form-section-heading hoja-wide"><span>D · Cliente</span><small>Opcional · puede asociarse después</small></div>
+        {selectedUnit?.cliente_id ? <div className="hoja-master-preview hoja-wide"><strong>Cliente conservado</strong><p>{selectedUnit.cliente_nombre || "Cliente asociado a esta unidad"}. El ingreso no cambia la relación existente.</p></div> : <>
+          <div className="cliente-form-field"><label htmlFor="hoja-cliente-mode">Cliente <span className="field-requirement">Opcional</span></label><select id="hoja-cliente-mode" onChange={(event) => { const mode = event.currentTarget.value as HojaIngresoDraft["modo_cliente"]; setDraft((current) => ({ ...current, modo_cliente: mode, cliente_id: "", asociar_cliente_a_unidad: false, cliente_nuevo: { nombre: "", razon_social: "", rfc: "", correo: "", telefono: "" } })); setFieldErrors((current) => ({ ...current, cliente_nuevo: undefined })); }} value={draft.modo_cliente}><option value="ninguno">No asociar cliente</option><option disabled={!canConsultClients} value="existente">Seleccionar cliente existente</option><option disabled={!canCreateClients} value="nuevo">Registrar cliente nuevo</option></select><small className="field-hint">Puedes continuar sin cliente y asociarlo posteriormente desde el directorio de Unidades.</small></div>
+          {draft.modo_cliente === "existente" && <div className="cliente-form-field"><label htmlFor="hoja-cliente-existente">Cliente existente <span className="field-requirement">Opcional</span></label><select aria-invalid={Boolean(fieldErrors.cliente_nuevo)} disabled={!canConsultClients || loadingOptions} id="hoja-cliente-existente" onChange={(event) => { const value = event.currentTarget.value; setField("cliente_id", value); }} value={draft.cliente_id}><option value="">{loadingOptions ? "Cargando clientes…" : "Selecciona un cliente"}</option>{clientes.filter((cliente) => cliente.activo).map((cliente) => <option key={cliente.id} value={cliente.id}>{cliente.nombre}</option>)}</select>{fieldErrors.cliente_nuevo && <small className="field-error">{fieldErrors.cliente_nuevo}</small>}</div>}
+          {draft.modo_cliente === "nuevo" && <><div className="cliente-form-field"><label htmlFor="intake-client-name">Nombre del cliente <span className="field-requirement">Obligatorio para registrarlo</span></label><input aria-invalid={Boolean(fieldErrors.cliente_nuevo)} id="intake-client-name" maxLength={250} onChange={(event) => { const value = event.currentTarget.value; setNewCustomerField("nombre", value); }} value={draft.cliente_nuevo.nombre} />{fieldErrors.cliente_nuevo && <small className="field-error">{fieldErrors.cliente_nuevo}</small>}</div>{(["razon_social", "rfc", "telefono", "correo"] as const).map((field) => <div className="cliente-form-field" key={field}><label htmlFor={"intake-client-" + field}>{({ razon_social: "Razón social", rfc: "RFC", telefono: "Teléfono", correo: "Correo" })[field]} <span className="field-requirement">Opcional</span></label><input autoComplete={field === "correo" ? "email" : "off"} id={"intake-client-" + field} maxLength={field === "correo" ? 254 : 250} onChange={(event) => { const value = event.currentTarget.value; setNewCustomerField(field, value); }} type={field === "correo" ? "email" : "text"} value={draft.cliente_nuevo[field]} /></div>)}</>}
+          {selectedUnit?.cliente_id === null && draft.modo_cliente !== "ninguno" && <label className="cliente-active-control hoja-wide"><input checked={draft.asociar_cliente_a_unidad} disabled={!canEditUnits} onChange={(event) => { const checked = event.currentTarget.checked; setField("asociar_cliente_a_unidad", checked); }} type="checkbox" /><span><strong>Asociar este cliente a la unidad</strong><small>Solo disponible si la unidad todavía no tiene cliente y tu cuenta tiene unidades.editar.</small></span></label>}
+        </>}
         <div className="hoja-form-section-heading hoja-wide"><span>C · Clasificación de servicios</span><small>Opcional · puedes combinar servicios</small></div>
         <fieldset className="service-classification-options hoja-wide" disabled={saving || Boolean(createdSheetId)}><legend>Selecciona los servicios de esta Hoja</legend>{SERVICE_OPTIONS.map((option) => <label key={option.value}><input checked={serviceTypes.includes(option.value)} onChange={(event) => { const checked = event.currentTarget.checked; setServiceTypes((current) => updateServiceTypes(current, option.value, checked)); }} type="checkbox" />{option.label}</label>)}<small>Una Hoja puede incluir fabricación, reparación y modificación. Solo se ofrecerá crear Orden si eliges Fabricación nueva.</small></fieldset>
         {createdSheetId && <div className="form-error-banner hoja-wide" role="alert"><Icon name="info" size={16} /><div><strong>La Hoja ya se creó</strong><p>{formError}</p><Link className="button-secondary" href={"/hojas-de-trabajo/" + createdSheetId}>Abrir Hoja y completar clasificación</Link></div></div>}

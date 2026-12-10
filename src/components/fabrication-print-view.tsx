@@ -18,7 +18,7 @@ export function FabricationPrintView({ version }: { version: FabricationVersion 
     <section className="fabrication-print-identification">
       <h2>Identificación</h2>
       <dl>
-        <div><dt>Hoja de Trabajo</dt><dd>{document.folioHoja || "—"}</dd></div>
+        <div><dt>Hoja de Ingreso</dt><dd>{document.folioHoja || "—"}</dd></div>
         <div><dt>Tipo de carrocería</dt><dd>{document.tipoCarroceria || "—"}</dd></div>
         {document.camion.map((item) => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
       </dl>

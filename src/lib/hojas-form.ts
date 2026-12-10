@@ -1,5 +1,104 @@
 import type { CreateDocumentoPayload, DatosEntregaPayload, DocumentoCorto, RecepcionHoja, RecepcionPayload, Trabajo, TrabajoPayload, Unidad, UpdateDocumentoPayload } from "./api";
 
+export interface HojaIngresoDraft {
+  folio_fisico: string;
+  fecha_documento: string;
+  observaciones: string;
+  numero_serie: string;
+  numero_serie_confirmacion: string;
+  modo_cliente: "ninguno" | "existente" | "nuevo";
+  cliente_id: string;
+  asociar_cliente_a_unidad: boolean;
+  cliente_nuevo: { nombre: string; razon_social: string; rfc: string; correo: string; telefono: string };
+  unidad: { tipo_camion: string; marca: string; modelo: string; anio: string; placas: string; color: string; chasis: string };
+  reactivar_unidad: boolean;
+}
+
+export type HojaIngresoField = "folio_fisico" | "fecha_documento" | "numero_serie" | "numero_serie_confirmacion" | "cliente_nuevo" | "unidad_anio";
+export const emptyHojaIngresoDraft = (): HojaIngresoDraft => ({
+  folio_fisico: "",
+  fecha_documento: "",
+  observaciones: "",
+  numero_serie: "",
+  numero_serie_confirmacion: "",
+  modo_cliente: "ninguno",
+  cliente_id: "",
+  asociar_cliente_a_unidad: false,
+  cliente_nuevo: { nombre: "", razon_social: "", rfc: "", correo: "", telefono: "" },
+  unidad: { tipo_camion: "", marca: "", modelo: "", anio: "", placas: "", color: "", chasis: "" },
+  reactivar_unidad: false,
+});
+
+export function normalizeIntakeSerial(value: string): string {
+  return value.toLocaleUpperCase("es-MX");
+}
+
+export function intakeSerialsMatch(primary: string, confirmation: string): boolean {
+  return /^[A-Za-z0-9]+$/.test(primary) && /^[A-Za-z0-9]+$/.test(confirmation)
+    && normalizeIntakeSerial(primary) === normalizeIntakeSerial(confirmation);
+}
+
+export function validateHojaIngresoDraft(draft: HojaIngresoDraft, lookup: "idle" | "checking" | "found" | "new" | "error", existingUnit: Unidad | null = null): Partial<Record<HojaIngresoField, string>> {
+  const errors: Partial<Record<HojaIngresoField, string>> = {};
+  const folio = normalizeFolio(draft.folio_fisico);
+  if (!folio) errors.folio_fisico = "El folio físico es obligatorio.";
+  else if (!/^[A-Z0-9-]+$/.test(folio)) errors.folio_fisico = "Usa únicamente letras A–Z, números y guiones.";
+  if (!draft.numero_serie) errors.numero_serie = "El número de serie es obligatorio.";
+  else if (!/^[A-Za-z0-9]+$/.test(draft.numero_serie)) errors.numero_serie = "Captura únicamente letras y números, sin espacios ni guiones.";
+  if (!draft.numero_serie_confirmacion) errors.numero_serie_confirmacion = "Vuelve a escribir manualmente el número de serie.";
+  else if (!intakeSerialsMatch(draft.numero_serie, draft.numero_serie_confirmacion)) errors.numero_serie_confirmacion = "Los números de serie no coinciden.";
+  if (!errors.numero_serie && !errors.numero_serie_confirmacion && lookup !== "found" && lookup !== "new") {
+    errors.numero_serie = lookup === "error" ? "No se pudo verificar la unidad; reintenta la búsqueda." : "Espera a que se verifique el número de serie.";
+  }
+  if (draft.modo_cliente === "nuevo" && !draft.cliente_nuevo.nombre.trim()) errors.cliente_nuevo = "El nombre del cliente es obligatorio para registrarlo.";
+  if (draft.modo_cliente === "existente" && !draft.cliente_id) errors.cliente_nuevo = "Selecciona un cliente o elige no asociar uno.";
+  if (existingUnit?.cliente_id === null && draft.modo_cliente !== "ninguno" && !draft.asociar_cliente_a_unidad) {
+    errors.cliente_nuevo = "Confirma que el cliente seleccionado se asociará a esta unidad.";
+  }
+  if (existingUnit && !existingUnit.activo && !draft.reactivar_unidad) errors.numero_serie = "Confirma la reactivación autorizada de esta unidad.";
+  if (draft.unidad.anio.trim()) {
+    const year = Number(draft.unidad.anio);
+    if (!Number.isInteger(year) || year < 1886 || year > 2200) errors.unidad_anio = "El año debe ser un entero entre 1886 y 2200.";
+  }
+  return errors;
+}
+
+export function toCreateHojaIngresoPayload(draft: HojaIngresoDraft, existingUnit: Unidad | null): CreateDocumentoPayload {
+  const serial = normalizeIntakeSerial(draft.numero_serie);
+  const payload: CreateDocumentoPayload = {
+    folio_fisico: normalizeFolio(draft.folio_fisico),
+    numero_serie: serial,
+    numero_serie_confirmacion: normalizeIntakeSerial(draft.numero_serie_confirmacion),
+    observaciones: draft.observaciones.trim() || null,
+    fecha_documento: draft.fecha_documento || null,
+  };
+  if (!existingUnit) {
+    payload.unidad = {
+      tipo_camion: draft.unidad.tipo_camion.trim() || null,
+      marca: draft.unidad.marca.trim() || null,
+      modelo: draft.unidad.modelo.trim() || null,
+      anio: draft.unidad.anio.trim() ? Number(draft.unidad.anio) : null,
+      placas: draft.unidad.placas.trim() || null,
+      color: draft.unidad.color.trim() || null,
+      chasis: draft.unidad.chasis.trim() || null,
+    };
+  }
+  const mayChooseCustomer = !existingUnit || existingUnit.cliente_id === null;
+  if (mayChooseCustomer && draft.modo_cliente === "existente" && draft.cliente_id) payload.cliente_id = draft.cliente_id;
+  if (mayChooseCustomer && draft.modo_cliente === "nuevo") {
+    payload.cliente_nuevo = {
+      nombre: draft.cliente_nuevo.nombre.trim(),
+      razon_social: draft.cliente_nuevo.razon_social.trim() || null,
+      rfc: draft.cliente_nuevo.rfc.trim() || null,
+      correo: draft.cliente_nuevo.correo.trim() || null,
+      telefono: draft.cliente_nuevo.telefono.trim() || null,
+    };
+  }
+  if (existingUnit?.cliente_id === null && draft.modo_cliente !== "ninguno") payload.asociar_cliente_a_unidad = draft.asociar_cliente_a_unidad;
+  if (existingUnit && !existingUnit.activo) payload.reactivar_unidad = draft.reactivar_unidad;
+  return payload;
+}
+
 export interface HojaDraft {
   folio_fisico: string;
   cliente_id: string;
@@ -50,7 +149,7 @@ export function toHandoffPayload(draft: HandoffDraft): DatosEntregaPayload | und
   if (draft.observaciones.trim()) entrega.observaciones = draft.observaciones.trim();
   return Object.keys(entrega).length ? entrega : undefined;
 }
-export function unitsForCliente(unidades: readonly Unidad[], clienteId: string): Unidad[] { return unidades.filter((unidad) => unidad.cliente_id === clienteId); }
+export function unitsForCliente(unidades: readonly Unidad[], clienteId: string): Unidad[] { return clienteId ? unidades.filter((unidad) => unidad.cliente_id === clienteId) : unidades.filter((unidad) => unidad.cliente_id === null); }
 
 export function canUseHojas(permissions: readonly string[], roleCode: string, operation: "consultar" | "crear" | "editar"): boolean {
   return ["ADMINISTRACION", "VENTAS", "LOGISTICA"].includes(roleCode.toLocaleUpperCase("es-MX")) && permissions.includes(`documentos_cortos.${operation}`);
@@ -69,7 +168,6 @@ export function validateHojaDraft(draft: HojaDraft): FieldErrors<HojaField> {
   const folio = normalizeFolio(draft.folio_fisico);
   if (!folio) errors.folio_fisico = "El folio físico es obligatorio.";
   else if (!/^[A-Z0-9-]+$/.test(folio)) errors.folio_fisico = "Usa únicamente letras A–Z, números y guiones.";
-  if (!draft.cliente_id) errors.cliente_id = "Selecciona un cliente.";
   if (!draft.unidad_id) errors.unidad_id = "Selecciona una unidad del cliente.";
   if (draft.fecha_documento && !/^\d{4}-\d{2}-\d{2}$/.test(draft.fecha_documento)) errors.fecha_documento = "Usa una fecha válida.";
   return errors;
@@ -116,17 +214,15 @@ export function toReceptionUpdatePayload(draft: RecepcionDraft, original: Recepc
 }
 
 export function hojaToDraft(documento: DocumentoCorto): HojaDraft {
-  return { folio_fisico: documento.folio_fisico, cliente_id: documento.cliente_id, unidad_id: documento.unidad_id, observaciones: documento.observaciones ?? "", fecha_documento: documento.fecha_documento ?? "" };
+  return { folio_fisico: documento.folio_fisico, cliente_id: documento.cliente_id ?? "", unidad_id: documento.unidad_id, observaciones: documento.observaciones ?? "", fecha_documento: documento.fecha_documento ?? "" };
 }
 
 export function toUpdateHojaPayload(draft: HojaDraft, original: DocumentoCorto): UpdateDocumentoPayload {
   const changes: UpdateDocumentoPayload = {};
   if (normalizeFolio(draft.folio_fisico) !== original.folio_fisico_normalizado) changes.folio_fisico = normalizeFolio(draft.folio_fisico);
   if (original.estado_trabajo === "en_construccion" && !original.cancelado_en) {
-    if (draft.cliente_id !== original.cliente_id || draft.unidad_id !== original.unidad_id) {
-      changes.cliente_id = draft.cliente_id;
-      changes.unidad_id = draft.unidad_id;
-    }
+    if (draft.unidad_id !== original.unidad_id) changes.unidad_id = draft.unidad_id;
+    if (draft.cliente_id && draft.cliente_id !== original.cliente_id) changes.cliente_id = draft.cliente_id;
     if (draft.observaciones !== (original.observaciones ?? "")) changes.observaciones = draft.observaciones.trim() || null;
     if (draft.fecha_documento !== (original.fecha_documento ?? "")) changes.fecha_documento = draft.fecha_documento || null;
   }

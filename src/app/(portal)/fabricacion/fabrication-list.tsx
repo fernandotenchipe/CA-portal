@@ -75,7 +75,7 @@ export function FabricationList() {
   const totalPages = Math.ceil(total / pageSize);
   return <>
     <div className="page-heading">
-      <div><p className="page-eyebrow">Producción</p><h1 className="page-title">Órdenes de fabricación</h1><p className="page-subtitle">Órdenes digitales vinculadas a Hojas de Trabajo y sus versiones confirmadas.</p></div>
+      <div><p className="page-eyebrow">Producción</p><h1 className="page-title">Órdenes de fabricación</h1><p className="page-subtitle">Órdenes digitales vinculadas a Hojas de Ingreso y sus versiones confirmadas.</p></div>
       <Link aria-disabled={!canCreate} className={"button-primary" + (canCreate ? "" : " is-disabled")} href={canCreate ? "/fabricacion/nueva" : "/fabricacion"} onClick={(event) => { if (!canCreate) event.preventDefault(); }} title={canCreate ? "Crear desde una Hoja elegible" : "Tu cuenta no tiene permiso para crear órdenes"}><Icon name="plus" size={16} />Nueva orden</Link>
     </div>
     <section className="panel fabrication-list-panel" aria-label="Listado de órdenes">
@@ -89,11 +89,11 @@ export function FabricationList() {
         : error ? <div className="fabrication-message fabrication-error" role="alert"><Icon name="info" size={18} /><div><strong>No se pudo cargar</strong><p>{error}</p><button className="text-link" onClick={() => setRefresh((value) => value + 1)} type="button">Reintentar consulta</button></div></div>
           : <div className="table-wrap"><table className="data-table fabrication-table"><thead><tr><th>Orden</th><th>Hoja vinculada</th><th>Cliente y camión</th><th>Carrocería</th><th>Estado</th><th>Versión</th><th>Creación</th><th></th></tr></thead>
             <tbody>{loading ? <tr><td className="list-state-cell" colSpan={8}><div className="loading-inline"><span className="spinner" />Cargando órdenes…</div></td></tr>
-              : !rows.length ? <tr><td className="list-state-cell" colSpan={8}><div className="empty-state"><span className="empty-icon"><Icon name="factory" size={22} /></span><strong>{query || status || cancelled ? "No se encontraron órdenes" : "Aún no hay órdenes"}</strong><p>{query || status || cancelled ? "Prueba otra búsqueda o cambia los filtros." : "Las órdenes aparecerán aquí al crearlas desde una Hoja de Trabajo elegible."}</p></div></td></tr>
+              : !rows.length ? <tr><td className="list-state-cell" colSpan={8}><div className="empty-state"><span className="empty-icon"><Icon name="factory" size={22} /></span><strong>{query || status || cancelled ? "No se encontraron órdenes" : "Aún no hay órdenes"}</strong><p>{query || status || cancelled ? "Prueba otra búsqueda o cambia los filtros." : "Las órdenes aparecerán aquí al crearlas desde una Hoja de Ingreso elegible."}</p></div></td></tr>
                 : rows.map((row) => <tr key={row.id}>
                   <td><span className="unit-serial">{row.folio_digital}</span><span className="client-secondary">Actualizada {dateLabel(row.actualizado_en)}</span></td>
                   <td><Link className="text-link" href={"/hojas-de-trabajo/" + row.documento_corto_id}>{row.folio_fisico}</Link></td>
-                  <td><span className="client-name">{row.cliente_nombre}</span><span className="client-secondary">{row.numero_serie} · {[row.marca, row.modelo].filter(Boolean).join(" ") || "Camión"}</span></td>
+                  <td><span className="client-name">{row.cliente_nombre || "Sin cliente asociado"}</span><span className="client-secondary">{row.numero_serie} · {[row.marca, row.modelo].filter(Boolean).join(" ") || "Camión"}</span></td>
                   <td>Plataforma</td>
                   <td><span className={"status-pill fabrication-status " + (row.cancelada ? "is-canceled" : row.estado === "finalizado" ? "is-done" : "is-progress")}><i className="status-dot" />{stateLabel(row)}</span></td>
                   <td>{row.ultima_version ? "V" + row.ultima_version : <span className="muted-value">Sin confirmar</span>}</td>

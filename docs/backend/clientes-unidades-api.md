@@ -9,25 +9,25 @@ Todas las respuestas son `application/json`. Listados devuelven `{ data, limit, 
 | Método | Ruta | Permiso |
 | --- | --- | --- |
 | GET | `/api/clientes` | `clientes.consultar` |
-| POST | `/api/clientes` | `clientes.crear` |
+| POST | `/api/clientes` | Rechazado: alta exclusiva desde Hoja de Ingreso |
 | GET | `/api/clientes/:id` | `clientes.consultar` |
 | PATCH | `/api/clientes/:id` | `clientes.editar` |
 | GET | `/api/clientes/:id/unidades` | `unidades.consultar` |
 | GET | `/api/unidades` | `unidades.consultar` |
-| POST | `/api/unidades` | `unidades.crear` |
+| POST | `/api/unidades` | Rechazado: alta exclusiva desde Hoja de Ingreso |
 | GET | `/api/unidades/:id` | `unidades.consultar` |
 | PATCH | `/api/unidades/:id` | `unidades.editar` |
 
-Los listados aceptan `q`, `activo=true|false`, `limit` (1–100) y `offset`. Las unidades aceptan además `cliente_id` y `numero_serie` para búsqueda exacta; no se pueden combinar `numero_serie` y `q`. `q` busca en los campos descriptivos del recurso.
+Los listados aceptan `q`, `activo=true|false`, `limit` (1–100) y `offset`. Las unidades aceptan además `cliente_id`, `numero_serie` y `sin_cliente=true|false`; no se puede combinar `sin_cliente=true` con `cliente_id`, ni `numero_serie` con `q`. `q` busca en los campos descriptivos del recurso.
 
 ## Campos y reglas
 
-Los campos corresponden a las tablas existentes, sin columnas nuevas:
+Los campos corresponden a las tablas existentes, sin columnas nuevas. Los recursos nuevos no se crean por esta API; estos campos se documentan para las operaciones de edición compatibles:
 
-- Cliente: `nombre` (obligatorio), `razon_social`, `rfc`, `correo`, `telefono`, `activo`.
-- Unidad: `cliente_id` (obligatorio al crear), `numero_serie` y `numero_serie_confirmacion` (obligatorios al crear), `marca`, `modelo`, `anio`, `placas`, `activo`.
+- Cliente: `nombre`, `razon_social`, `rfc`, `correo`, `telefono`, `activo`.
+- Unidad: `cliente_id`, `numero_serie`, `marca`, `modelo`, `anio`, `placas`, `activo`.
 
-La confirmación de serie solo es dato de entrada y nunca se persiste. Ambas capturas se validan en el servidor, aceptan únicamente ASCII A–Z/a–z y 0–9, se convierten a mayúsculas y deben coincidir. Cambiar la serie en PATCH requiere ambas capturas. La serie debe ser única globalmente; el índice único existente en PostgreSQL es la protección definitiva ante concurrencia.
+La doble captura de serie es requisito de la Hoja de Ingreso: solo es dato de entrada y nunca se persiste. Ambas capturas se validan en el servidor, aceptan únicamente ASCII A–Z/a–z y 0–9, se convierten a mayúsculas y deben coincidir. La serie debe ser única globalmente; el índice único existente en PostgreSQL es la protección definitiva ante concurrencia.
 
 El nombre del cliente es obligatorio. Correo usa validación sintáctica básica; `anio` debe estar entre 1886 y 2200, conforme al CHECK existente. RFC/correo/teléfono no tienen restricción de unicidad en el esquema. Como regla temporal de API, RFC no vacío se compara sin distinguir mayúsculas ni espacios externos, serializa sus escrituras concurrentes con un advisory lock y responde `409 duplicate_rfc` si ya está registrado. Esta regla no protege escrituras ajenas a esta API; debe confirmarse antes de consolidarla como regla de negocio.
 
@@ -35,14 +35,14 @@ La relación `cliente_id` de una unidad se establece al crear y no puede cambiar
 
 ## Autorización y auditoría
 
-Se agregaron las claves de permiso para las seis operaciones de lectura/escritura. En la matriz consultada, los roles `ADMINISTRACION`, `VENTAS` y `LOGISTICA` no tenían asignaciones para `clientes` ni `unidades`. La matriz aprobada concede consultar/crear/editar a esos tres roles. El backend deniega explícitamente estas claves a cualquier rol distinto y también exige el permiso individual en cada endpoint. La propuesta SQL está en `supabase/patches/202611250001_clientes_unidades_permissions.sql`; no se ejecutó. Hasta que se aplique, los tres roles responderán `403 permission_denied` porque PostgreSQL aún no devuelve sus asignaciones.
+La autorización para consultar y editar se conserva mediante `clientes.consultar`, `clientes.editar`, `unidades.consultar` y `unidades.editar`. Los permisos de creación siguen siendo necesarios internamente cuando una Hoja de Ingreso registra cliente o unidad; no habilitan el alta en endpoints independientes.
 
 Las altas y modificaciones usan `withActorTransaction`, que establece el actor validado en la transacción. Los triggers de auditoría existentes en ambas tablas registran las escrituras. Los endpoints no implementan borrado físico.
 
 ## Errores comunes
 
 - `401`: falta JWT o no es válido.
-- `403`: perfil inactivo o permiso insuficiente.
+- `403`: perfil inactivo, permiso insuficiente o código `intake_only_creation` en intentos de alta directa.
 - `404`: cliente o unidad inexistente.
 - `409`: RFC temporalmente duplicado o número de serie duplicado.
 - `422`: campo obligatorio o formato/regla de entrada inválidos.
@@ -51,4 +51,4 @@ Los mensajes de error de PostgreSQL se traducen a respuestas públicas acotadas;
 
 ## Integración frontend
 
-Enviar `Authorization: Bearer <access_token>` y `Content-Type: application/json` en escrituras. Crear cliente con `POST /api/clientes`; crear unidad con `POST /api/unidades` y enviar dos capturas de serie. Usar permisos recibidos desde `/api/auth/me` para habilitar acciones en interfaz, manteniendo siempre la autorización del servidor como control definitivo. La capa frontend puede consumir las respuestas `{data}` y `{data,limit,offset,total}` descritas arriba. El backend sigue desacoplado y no requiere cambios al frontend para compilar.
+Enviar `Authorization: Bearer <access_token>` y `Content-Type: application/json` en escrituras. Las altas por `POST /api/clientes` y `POST /api/unidades` responden `403 intake_only_creation`; cliente y vehículo nuevos se crean únicamente dentro de `POST /api/documentos-cortos`, que verifica las dos capturas manuales de serie y guarda la Hoja de Ingreso y sus relaciones transaccionalmente. GET y PATCH conservan sus permisos existentes. La edición de registros existentes continúa disponible en el directorio unificado.
