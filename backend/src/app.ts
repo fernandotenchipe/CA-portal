@@ -39,7 +39,7 @@ type BusinessRoute =
 
 type CommercialRoute =
   | { resource: "catalogo"; action: "get" | "history" | "create_family" | "update_family" | "create_model" | "update_model" | "create_body" | "update_body" | "create_configuration" | "set_configuration_active" | "set_entity_active" | "create_rule" | "create_accessory" | "update_accessory" | "assign_accessory" | "update_accessory_assignment" | "create_base_tariff" | "create_accessory_tariff"; id?: string; entity?: "family" | "model" | "body" | "accessory" | "assignment"; permission: string }
-  | { resource: "cotizaciones"; action: "list" | "get" | "create" | "draft" | "new_revision" | "emit" | "accept" | "reject" | "cancel"; id?: string; revisionId?: string; permission: string };
+  | { resource: "cotizaciones"; action: "list" | "eligible_sheets" | "sheet_quotes" | "unit_history" | "get" | "create" | "draft" | "new_revision" | "emit" | "accept" | "reject" | "cancel" | "link_sheet" | "link_acceptance"; id?: string; revisionId?: string; permission: string };
 
 type ResolvedBusinessRoute = BusinessRoute | CommercialRoute;
 
@@ -102,8 +102,11 @@ function resolveBusinessRoute(segments: string[], method: string): ResolvedBusin
   if (resource === "cotizaciones") {
     const permissions = businessPermissions.cotizaciones;
     if (segments.length === 2 && verb === "GET") return { resource, action: "list", permission: permissions.consultar };
+    if (segments.length === 3 && id === "hojas-elegibles" && verb === "GET") return { resource, action: "eligible_sheets", permission: permissions.consultar };
+    if (segments.length === 5 && id === "aceptaciones" && segments[4] === "vincular-hoja" && verb === "POST") return { resource, action: "link_acceptance", id: segments[3], permission: permissions.aceptar };
     if (segments.length === 2 && verb === "POST") return { resource, action: "create", permission: permissions.crear };
     if (segments.length === 3 && verb === "GET") return { resource, action: "get", id, permission: permissions.consultar };
+    if (segments.length === 4 && id && nested === "vincular-hoja" && verb === "POST") return { resource, action: "link_sheet", id, permission: permissions.aceptar };
     if (segments.length === 4 && id && nested === "cancelar" && verb === "POST") return { resource, action: "cancel", id, permission: permissions.cancelar };
     if (segments.length === 4 && id && nested === "revisiones" && verb === "POST") return { resource, action: "new_revision", id, permission: permissions.editar };
     if (id && segments.length === 6 && segments[3] === "revisiones" && segments[5] === "borrador" && verb === "PATCH") return { resource, action: "draft", id, revisionId: segments[4], permission: permissions.editar };
@@ -111,6 +114,14 @@ function resolveBusinessRoute(segments: string[], method: string): ResolvedBusin
     if (id && segments.length === 6 && segments[3] === "revisiones" && segments[5] === "aceptar" && verb === "POST") return { resource, action: "accept", id, revisionId: segments[4], permission: permissions.aceptar };
     if (id && segments.length === 6 && segments[3] === "revisiones" && segments[5] === "rechazar" && verb === "POST") return { resource, action: "reject", id, revisionId: segments[4], permission: permissions.rechazar };
     throw new HttpError(405, "Método o ruta de cotizaciones no permitidos.", "method_not_allowed");
+  }
+
+  if (resource === "documentos-cortos" && id && segments.length === 4 && nested === "cotizaciones" && verb === "GET") {
+    return { resource: "cotizaciones", action: "sheet_quotes", id, permission: businessPermissions.cotizaciones.consultar };
+  }
+
+  if (resource === "unidades" && id && segments.length === 4 && nested === "historial-comercial" && verb === "GET") {
+    return { resource: "cotizaciones", action: "unit_history", id, permission: businessPermissions.cotizaciones.consultar };
   }
 
   if (resource === "ordenes-fabricacion") {
@@ -296,9 +307,32 @@ async function dispatchBusinessRoute(
   }
   if (route.resource === "cotizaciones") {
     if (route.action === "list") { const includeQa = user.rol.codigo === "ADMINISTRACION" && user.permisos.includes("catalogo.administrar"); sendJson(response, 200, await comercial.listQuotes({ ...parseQuoteListQuery(url.searchParams), includeQa })); return; }
+    if (route.action === "eligible_sheets") {
+      const query = parseQuoteListQuery(url.searchParams);
+      const rawUnit = url.searchParams.get("unidad_id");
+      sendJson(response, 200, await comercial.listEligibleSheets({ q: query.q, unidad_id: rawUnit ? validateUuid(rawUnit,"unidad_id") : null, limit: query.limit, offset: query.offset }));
+      return;
+    }
+    if (route.action === "sheet_quotes") {
+      const documentId = validateUuid(route.id ?? "", "documento_corto_id");
+      const result = await comercial.listSheetQuotes(documentId);
+      if (!result) throw new HttpError(404, "No existe la Hoja de Ingreso indicada.", "document_not_found");
+      sendJson(response, 200, { data: result });
+      return;
+    }
+    if (route.action === "unit_history") {
+      const unitId = validateUuid(route.id ?? "", "unidad_id");
+      const query = parseQuoteListQuery(url.searchParams);
+      const result = await comercial.getUnitCommercialHistory(unitId, { limit: query.limit, offset: query.offset });
+      if (!result) throw new HttpError(404, "No existe el vehículo indicado.", "unit_not_found");
+      sendJson(response, 200, { data: result });
+      return;
+    }
+    if (route.action === "link_acceptance") { const acceptanceId = validateUuid(route.id ?? "","aceptacion_id"); sendJson(response,200,{ data: await comercial.linkAcceptanceToSheet(acceptanceId,await readJsonBody(request),user) }); return; }
     if (route.action === "create") { sendJson(response, 201, { data: await comercial.createQuote(await readJsonBody(request), user) }); return; }
     const quoteId = validateUuid(route.id ?? "", "cotizacion_id");
     if (route.action === "get") { const includeQa = user.rol.codigo === "ADMINISTRACION" && user.permisos.includes("catalogo.administrar"); const result = await comercial.getQuote(quoteId, includeQa); if (!result) throw new HttpError(404, "No existe la cotización indicada.", "quote_not_found"); sendJson(response, 200, { data: result }); return; }
+    if (route.action === "link_sheet") { sendJson(response,200,{ data: await comercial.linkQuoteToSheet(quoteId,await readJsonBody(request),user) }); return; }
     if (route.action === "cancel") { await comercial.cancelQuote(quoteId, await readJsonBody(request), user); const includeQa = user.rol.codigo === "ADMINISTRACION" && user.permisos.includes("catalogo.administrar"); sendJson(response, 200, { data: await comercial.getQuote(quoteId, includeQa) }); return; }
     if (route.action === "new_revision") { sendJson(response, 201, { data: await comercial.createRevision(quoteId, user) }); return; }
     const revisionId = validateUuid(route.revisionId ?? "", "revision_id");

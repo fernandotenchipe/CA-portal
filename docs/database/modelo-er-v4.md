@@ -1,13 +1,13 @@
 # Modelo ER V4 consolidado
 
-**Estado:** propuesta corregida con las decisiones aprobadas del negocio. Migraciones no ejecutadas. Las tablas de facturación quedan fuera del esquema inicial y se conservan como propuesta futura separada.
+**Estado:** ER V4 consolidado con la ampliación incremental de Cotizaciones Flexibles aplicada en Supabase de desarrollo mediante `202612110001_cotizaciones_flexibles.sql` (2026-12-12). El bloque de cotizaciones de este diagrama representa las tablas existentes ampliadas por esa migración. Las tablas de facturación quedan fuera del esquema y se conservan como propuesta futura separada.
 
 ```mermaid
 erDiagram
   ROLES ||--o{ USUARIOS : asigna
   PERMISOS ||--o{ ROL_PERMISOS : concede
   ROLES ||--o{ ROL_PERMISOS : recibe
-  CLIENTES ||--o{ UNIDADES : posee
+  CLIENTES o|--o{ UNIDADES : puede_asociarse
   UNIDADES ||--o{ DOCUMENTOS_CORTOS : identifica
   USUARIOS o|--o{ DOCUMENTOS_CORTOS : registra
   DOCUMENTOS_CORTOS ||--|{ FOLIOS_FISICOS_RESERVADOS : reserva
@@ -22,6 +22,15 @@ erDiagram
   USUARIOS ||--o{ NOTIFICACION_USUARIOS : recibe
   REPORTES_DIARIOS ||--o{ REPORTES_DIARIOS_DESTINATARIOS : envía
   USUARIOS ||--o{ REPORTES_DIARIOS_DESTINATARIOS : recibe
+  CLIENTES o|--o{ COTIZACIONES : referencia_maestro_opcional
+  UNIDADES o|--o{ COTIZACIONES : identifica_vehiculo_opcional
+  COTIZACIONES o|--o{ COTIZACIONES : cotizacion_origen
+  DOCUMENTOS_CORTOS o|--o{ COTIZACIONES : vinculo_contexto
+  COTIZACIONES ||--|{ COTIZACION_REVISIONES : revisa
+  COTIZACION_REVISIONES ||--o{ COTIZACION_CONCEPTOS : detalla
+  COTIZACIONES ||--o| COTIZACION_ACEPTACIONES : acepta
+  DOCUMENTOS_CORTOS o|--o{ COTIZACION_ACEPTACIONES : vincula_aceptacion
+  COTIZACION_CONCEPTOS o|--o{ COTIZACION_CONCEPTOS : ajusta_concepto
 
   ROLES {
     uuid id PK
@@ -137,6 +146,40 @@ erDiagram
     text clave_idempotencia UK
     text estado
   }
+  COTIZACIONES {
+    uuid id PK
+    bigint folio UK
+    uuid cliente_id FK "nullable"
+    uuid unidad_id FK "nullable"
+    uuid cotizacion_origen_id FK "nullable"
+    uuid documento_corto_id FK "nullable"
+  }
+  COTIZACION_REVISIONES {
+    uuid id PK
+    uuid cotizacion_id FK
+    integer numero_revision
+    text destinatario_nombre_snapshot
+    text destinatario_telefono_snapshot
+    text destinatario_correo_snapshot
+    text destinatario_empresa_snapshot
+    text estado
+  }
+  COTIZACION_CONCEPTOS {
+    uuid id PK
+    uuid revision_id FK
+    text tipo
+    numeric precio_unitario_capturado
+    text modo_captura_precio
+    text accion_alcance
+    uuid concepto_referencia_id FK
+    numeric impacto_bruto
+  }
+  COTIZACION_ACEPTACIONES {
+    uuid id PK
+    uuid cotizacion_id FK
+    uuid revision_id FK
+    uuid documento_corto_id FK "nullable"
+  }
 ```
 
 ## Entidades iniciales
@@ -149,6 +192,15 @@ erDiagram
 - **Usuarios y acceso:** cada usuario de aplicación corresponde a `auth.users`, pertenece a un rol. Los roles iniciales Administración, Ventas y Logística se cargan como catálogo aprobado; permisos posteriores se asignan por módulo y operación.
 - **Auditoría y notificaciones:** todo cambio en las tablas operativas cubiertas requiere contexto de actor y genera auditoría y una notificación general para usuarios activos. La notificación no expone snapshots ni valores sensibles.
 - **Reporte diario:** una ejecución lógica por fecha local de envío, 8:00 a. m. de `America/Monterrey`, con ventana del día calendario anterior y resultados por destinatario designado de Administración.
+
+## Cotizaciones flexibles
+
+- Una cotización puede existir antes de identificar un vehículo o registrar un cliente maestro. Los datos del destinatario comercial se capturan y congelan en cada revisión; no crean un cliente.
+- Una cotización puede referir opcionalmente a una Hoja de Ingreso y a una unidad. Un vehículo puede tener muchas cotizaciones y una Hoja puede recibir múltiples aceptaciones de cotizaciones distintas. Cada cotización conserva como máximo una aceptación.
+- Una cotización complementaria referencia su origen aceptado mediante relación autorreferente; la RPC valida origen aceptado, vehículo compartido y ausencia de ciclos.
+- Los conceptos se identifican por UUID y se relacionan por `concepto_referencia_id` para ajustes, retiros y reemplazos. No se deduplican por descripción.
+- Cada concepto conserva importe original capturado y modalidad de IVA (`INCLUYE_IVA`/`MAS_IVA`), además de valores canónicos brutos/netos/IVA e impacto comercial. La aceptación es histórica; cambios posteriores se registran por cotizaciones complementarias.
+- La confirmación de fabricación obtiene snapshots del alcance autorizado y retirado. El snapshot operativo no incluye precios ni IVA; las consultas comerciales de Cotizaciones sí devuelven importes bajo sus permisos actuales.
 
 ## Estados y finalización
 

@@ -138,23 +138,37 @@ export function validateAccessoryTariff(value: unknown) {
 }
 
 export function validateQuoteCreate(value: unknown) {
-  const input = object(value); keys(input, ["unidad_id", "cliente_id", "modelo_catalogo_id", "configuracion_id", "vigencia_dias", "clave_idempotencia"]);
+  const input = object(value); keys(input, ["unidad_id", "cliente_id", "modelo_catalogo_id", "configuracion_id", "vigencia_dias", "clave_idempotencia", "destinatario_nombre", "destinatario_telefono", "destinatario_correo", "destinatario_empresa", "cotizacion_origen_id"]);
+  const optionalUuid = (field: string) => input[field] === undefined || input[field] === null || input[field] === "" ? null : validateUuid(String(input[field]), field);
+  const optionalText = (field: string, max: number) => {
+    const value = input[field];
+    if (value === undefined || value === null || value === "") return null;
+    if (typeof value !== "string" || value.trim().length > max) throw new HttpError(422, `${field} debe tener hasta ${max} caracteres.`, "invalid_field");
+    return value.trim() || null;
+  };
   const vigencia = number(input.vigencia_dias, "vigencia_dias", 1, 365)!;
   if (!Number.isInteger(vigencia)) throw new HttpError(422, "vigencia_dias debe ser entero.", "invalid_field");
+  const destinatario = input.destinatario_nombre === undefined || input.destinatario_nombre === null || input.destinatario_nombre === "" ? null : text(input.destinatario_nombre, "destinatario_nombre", 160);
+  const modelo = optionalUuid("modelo_catalogo_id"), configuracion = optionalUuid("configuracion_id");
+  if ((modelo === null) !== (configuracion === null)) throw new HttpError(422, "modelo_catalogo_id y configuracion_id deben capturarse juntos.", "invalid_field");
   return {
-    unidad_id: validateUuid(String(input.unidad_id ?? ""), "unidad_id"), cliente_id: validateUuid(String(input.cliente_id ?? ""), "cliente_id"),
-    modelo_catalogo_id: validateUuid(String(input.modelo_catalogo_id ?? ""), "modelo_catalogo_id"), configuracion_id: validateUuid(String(input.configuracion_id ?? ""), "configuracion_id"),
+    unidad_id: optionalUuid("unidad_id"), cliente_id: optionalUuid("cliente_id"),
+    modelo_catalogo_id: modelo, configuracion_id: configuracion,
     vigencia_dias: vigencia, clave_idempotencia: validateUuid(String(input.clave_idempotencia ?? ""), "clave_idempotencia"),
+    destinatario_nombre: destinatario, destinatario_telefono: optionalText("destinatario_telefono", 40),
+    destinatario_correo: optionalText("destinatario_correo", 254), destinatario_empresa: optionalText("destinatario_empresa", 200),
+    cotizacion_origen_id: optionalUuid("cotizacion_origen_id"),
   };
 }
 
 export function validateDraft(value: unknown) {
-  const input = object(value); keys(input, ["version_borrador", "observaciones", "accesorios"]);
+  const input = object(value); keys(input, ["version_borrador", "observaciones", "accesorios", "trabajos"]);
   const version = number(input.version_borrador, "version_borrador", 1, 2147483647)!;
   if (!Number.isInteger(version)) throw new HttpError(422, "version_borrador debe ser entero.", "invalid_revision");
-  if (!Array.isArray(input.accesorios) || input.accesorios.length > 80) throw new HttpError(422, "accesorios debe ser una lista de hasta 80 elementos.", "invalid_field");
+  const accesoriosInput = input.accesorios ?? [];
+  if (!Array.isArray(accesoriosInput) || accesoriosInput.length > 80) throw new HttpError(422, "accesorios debe ser una lista de hasta 80 elementos.", "invalid_field");
   const ids = new Set<string>();
-  const accesorios = input.accesorios.map((value) => {
+  const accesorios = accesoriosInput.map((value) => {
     const item = object(value); keys(item, ["id", "cantidad", "precio_unitario_bruto", "motivo"]);
     const id = validateUuid(String(item.id ?? ""), "accesorio_id");
     if (ids.has(id)) throw new HttpError(422, "No repitas el mismo accesorio en una revisión.", "duplicate_accessory");
@@ -163,7 +177,37 @@ export function validateDraft(value: unknown) {
     return { id, ...(item.cantidad === undefined ? {} : { cantidad: number(item.cantidad, "cantidad", 0.001, 100000)! }), ...(precio === undefined ? {} : { precio_unitario_bruto: precio }), ...(item.motivo === undefined ? {} : { motivo: text(item.motivo, "motivo", 500) }) };
   });
   const observaciones = input.observaciones === null || input.observaciones === undefined ? null : text(input.observaciones, "observaciones", 4000);
-  return { version_borrador: version, observaciones, accesorios };
+  const trabajosInput = input.trabajos ?? [];
+  if (!Array.isArray(trabajosInput) || trabajosInput.length > 120) throw new HttpError(422, "trabajos debe ser una lista de hasta 120 elementos.", "invalid_field");
+  const trabajos = trabajosInput.map((raw) => {
+    const item = object(raw);
+    keys(item, ["tipo", "descripcion", "cantidad", "modalidad", "precio_unitario_capturado", "precio_unitario_bruto", "modo_captura_precio", "tasa_iva", "motivo", "accesorio_id", "accion_alcance", "concepto_referencia_id", "motivo_ajuste"]);
+    const tipo = typeof item.tipo === "string" ? item.tipo.toUpperCase() : "";
+    if (!["REPARACION", "MODIFICACION", "INSTALACION"].includes(tipo)) throw new HttpError(422, "tipo de trabajo manual no es válido.", "invalid_field");
+    const modalidad = item.modalidad;
+    if (!["FIJO", "PIEZA", "PIE_LINEAL"].includes(String(modalidad))) throw new HttpError(422, "modalidad no es válida.", "invalid_field");
+    const modo = item.modo_captura_precio ?? "INCLUYE_IVA";
+    if (modo !== "INCLUYE_IVA" && modo !== "MAS_IVA") throw new HttpError(422, "modo_captura_precio no es válido.", "invalid_field");
+    const accion = item.accion_alcance ?? "AUTORIZAR";
+    if (!["AUTORIZAR", "AJUSTAR", "RETIRAR", "REEMPLAZAR"].includes(String(accion))) throw new HttpError(422, "accion_alcance no es válida.", "invalid_field");
+    const optionalUuid = (key: string) => item[key] === undefined || item[key] === null || item[key] === "" ? null : validateUuid(String(item[key]), key);
+    const reason = (key: string) => item[key] === undefined || item[key] === null ? null : text(item[key], key, 1000);
+    const precio = item.precio_unitario_capturado ?? item.precio_unitario_bruto;
+    const referencia = optionalUuid("concepto_referencia_id");
+    const motivoAjuste = reason("motivo_ajuste");
+    const motivo = reason("motivo");
+    if (accion === "AUTORIZAR" && (referencia !== null || !motivo)) throw new HttpError(422,"Un trabajo nuevo requiere motivo y no debe referenciar otro concepto.","invalid_scope_change");
+    if (accion !== "AUTORIZAR" && (!referencia || !motivoAjuste)) throw new HttpError(422,"Un ajuste, retiro o reemplazo requiere concepto de origen y motivo.","invalid_scope_change");
+    return {
+      tipo, descripcion: text(item.descripcion, "descripcion", 1000),
+      cantidad: number(item.cantidad, "cantidad", 0.001, 100000)!, modalidad,
+      precio_unitario_capturado: number(precio, "precio_unitario_capturado", 0, 100000000)!,
+      modo_captura_precio: modo, tasa_iva: number(item.tasa_iva, "tasa_iva", 0, 1)!,
+      motivo, accesorio_id: optionalUuid("accesorio_id"), accion_alcance: accion,
+      concepto_referencia_id: referencia, motivo_ajuste: motivoAjuste,
+    };
+  });
+  return { version_borrador: version, observaciones, accesorios, trabajos };
 }
 
 export function validateReason(value: unknown) {

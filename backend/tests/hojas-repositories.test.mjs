@@ -192,6 +192,26 @@ describe("Repositorios de hojas y trabajos con transacción auditada", () => {
     assert.equal(order.code, "work_order_conflict");
   });
 
+  it("explica las validaciones legítimas de emisión de cotizaciones", () => {
+    const emptyQuote = publicDatabaseError({ code: "P0001", message: "La cotización requiere al menos un concepto" });
+    assert.equal(emptyQuote.status, 409);
+    assert.equal(emptyQuote.code, "quote_requires_concept");
+    assert.match(emptyQuote.message, /Agrega un trabajo de reparación, modificación o instalación/);
+
+    const unsupportedType = publicDatabaseError({ code: "P0001", message: "Sin modelo/configuración solo se emiten conceptos de servicio independientes" });
+    assert.equal(unsupportedType.status, 409);
+    assert.equal(unsupportedType.code, "quote_service_concepts_only");
+
+    const missingManualAudit = publicDatabaseError({ code: "P0001", message: "Cada concepto manual requiere motivo y responsable" });
+    assert.equal(missingManualAudit.status, 409);
+    assert.equal(missingManualAudit.code, "quote_manual_price_audit_required");
+
+    const staleBodyTariff = publicDatabaseError({ code: "P0001", message: "Guarde la tarifa vigente de carrocería antes de emitir" });
+    assert.equal(staleBodyTariff.status, 409);
+    assert.equal(staleBodyTariff.code, "quote_body_tariff_stale");
+    assert.match(staleBodyTariff.message, /tarifa de carrocería guardada.*ya no es la vigente/i);
+  });
+
   it("asigna orden incremental bajo bloqueo de hoja y deja la auditoría al trigger", async () => {
     let insertedValues;
     const pool = poolWithHandler((sql, values) => {

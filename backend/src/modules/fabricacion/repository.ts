@@ -348,6 +348,11 @@ export class FabricacionRepository implements FabricacionModuleContract {
     const result = await executor.query<Record<string, unknown>>(`SELECT ${this.orderListColumns()},
       o.especificaciones_borrador,o.finalizado_en,o.cancelado_en,o.motivo_cancelacion,
       o.fecha_estimada_inicio,o.fecha_estimada_entrega,o.fecha_inicio_real,o.fecha_entrega_real,
+      public.snapshot_trabajos_autorizados_orden_fabricacion(o.id) AS alcance_autorizado_actual,
+      (EXISTS (SELECT 1 FROM public.versiones_fabricacion v0 WHERE v0.orden_fabricacion_id=o.id)
+        AND public.snapshot_trabajos_autorizados_orden_fabricacion(o.id) IS DISTINCT FROM
+          (SELECT v1.contexto_snapshot->'alcance_cotizado' FROM public.versiones_fabricacion v1
+           WHERE v1.orden_fabricacion_id=o.id ORDER BY v1.numero_version DESC LIMIT 1)) AS alcance_pendiente_confirmar,
       jsonb_build_object('id',d.id,'folio_fisico',d.folio_fisico,'fecha_documento',d.fecha_documento,'estado',d.estado_trabajo) AS hoja,
       jsonb_build_object('id',c.id,'nombre',c.nombre,'razon_social',c.razon_social) AS cliente,
       jsonb_build_object('id',u.id,'numero_serie',u.numero_serie,'tipo_camion',u.tipo_camion,'marca',u.marca,

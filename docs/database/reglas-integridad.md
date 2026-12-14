@@ -22,6 +22,17 @@
 | Distinguir solicitar impresión de confirmarla | Trigger fuerza estado/solicitante/fecha de solicitud; solo transición a confirmada/fallida/cancelada; confirmación guarda usuario/hora y no puede editarse después. Solo la versión vigente acepta nuevas solicitudes. | Confirmar solo después de verificar que la impresora produjo la hoja. Historial no se borra. |
 | Cancelar sin convertirlo en estado de producción | `cancelado_por/en` son campos separados en hoja y orden; actor/hora fijados al cancelar y coherencia CHECK. Documentos y órdenes no se borran. | Operación backend separada, con permiso y auditoría. Reactivación de documentos cancelados se deja abierta; no hay endpoint implementado. |
 
+## Cotizaciones flexibles y alcance de fabricación
+
+| Regla aprobada | Garantía en PostgreSQL | Responsabilidad del backend |
+|---|---|---|
+| Emitir sin cliente maestro ni vehículo identificado; destinatario requerido | `cotizaciones.cliente_id` y `unidad_id` aceptan NULL. `cotizacion_crear_flexible` congela destinatario obligatorio en la revisión; los datos comerciales no crean filas maestras. | Aceptar IDs opcionales, validar UUIDs presentes y requerir `destinatario_nombre`; solo usar nombre del cliente maestro como fallback de compatibilidad si el contrato legado omite el destinatario. |
+| Complementaria deriva de una cotización aceptada y conserva vehículo | `cotizacion_origen_id`, sus triggers y `cotizaciones_familia_bloquear/asignar_unidad` impiden origen no aceptado, ciclos y cruces de vehículo. El vínculo de origen es inmutable. | Crear complementarias con idempotencia; no aceptar un UUID de origen sin delegar la validación a la RPC. |
+| Cambiar alcance o importe de conceptos aceptados sin reescribir historia | Cada concepto tiene UUID; ajustes, retiros y reemplazos referencian el origen. Triggers limitan cantidades a lo autorizado y calculan impacto operativo/monetario. Revisiones y aceptaciones permanecen protegidas. | Guardar los ajustes en borrador y usar `cotizacion_emitir_flexible`/aceptación; nunca UPDATE directo ni deduplicación por descripción. |
+| Precio capturado con IVA incluido o más IVA | El trigger conserva `precio_unitario_capturado` y `modo_captura_precio`; calcula bruto/neto/IVA e impactos con redondeo decimal de dos posiciones. Checks reconcilian importes. | Validar modo, tasa entre 0 y 1, precios/cantidades no negativos/positivos según regla; mostrar importes canónicos devueltos por API. |
+| Vincular cotización y aceptación a Hoja de Ingreso sin duplicar vehículo | RPC separadas vinculan pendiente o aceptación; restringen el vínculo a unidad de la hoja, permiten múltiples cotizaciones aceptadas por hoja y bloquean asociación a fabricación terminada/cancelada. | Usar exclusivamente las RPC de vínculo; después de aceptar con una hoja, la operación de aceptación y vínculo se ejecuta dentro de la misma transacción del backend. |
+| Incorporar a fabricación solo trabajo autorizado y preservar versiones | `snapshot_trabajos_autorizados_orden_fabricacion` y la ruta de confirmación de versión producen alcance congelado; una vinculación adicional en orden abierta incrementa revisión de borrador. Orden cerrada rechaza nuevos vínculos. | Mantener endpoints comerciales y de fabricación separados. No devolver precios, IVA o importes en snapshots/consultas de Fabricación. |
+
 ## Fotografías y acceso
 
 - PostgreSQL guarda referencia y metadatos; los objetos se guardan en bucket privado, sin URL pública permanente.

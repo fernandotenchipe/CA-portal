@@ -44,7 +44,15 @@ export interface FabricationOrder extends FabricationListRow {
   cliente: { id: string | null; nombre: string | null; razon_social: string | null } | null;
   camion: { id: string; numero_serie: string; tipo_camion: string | null; marca: string | null; modelo: string | null; anio: number | null; placas: string | null; color: string | null; chasis: string | null };
   tipos_servicio: ServiceType[]; evidencias: FabricationEvidence[];
+  alcance_autorizado_actual?: { autorizados: AuthorizedCommercialWork[]; retirados: AuthorizedCommercialWork[] } | null;
+  alcance_pendiente_confirmar?: boolean;
   ultima_version_detalle: { id: string; numero_version: number; revision_borrador: number; creada_en: string } | null;
+}
+
+export interface AuthorizedCommercialWork {
+  concepto_id?: string; concepto_referencia_id?: string; folio_cotizacion: string; revision: number; tipo: string;
+  descripcion: string; cantidad: number | string; modalidad: string; estado: "AUTORIZADO" | "RETIRADO";
+  accion?: string; motivo?: string | null;
 }
 
 export interface FabricationVersion {

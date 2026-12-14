@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ApiError } from "@/lib/api";
 import { Icon } from "@/components/icon";
 import { FabricationPrintView } from "@/components/fabrication-print-view";
+import { AuthorizedWorkPanel } from "@/components/cotizaciones-flexibles";
 import { usePortalAuth } from "@/components/portal-auth";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { buildConfirmedFabricationVersionDiffs } from "@/lib/fabricacion-version-diff";
@@ -434,6 +435,8 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
       <article className="panel fabrication-master-card"><p className="page-eyebrow">Cliente</p><strong>{order.cliente?.nombre ?? order.cliente_nombre}</strong><small>{order.cliente?.razon_social || "Datos tomados de la Hoja vinculada"}</small></article>
       <article className="panel fabrication-master-card"><p className="page-eyebrow">Camión</p><strong>{order.camion?.numero_serie ?? order.numero_serie}</strong><small>{[order.camion?.tipo_camion ?? order.tipo_camion, order.camion?.marca ?? order.marca, order.camion?.modelo ?? order.modelo, order.camion?.anio ?? order.anio].filter(Boolean).join(" · ")}</small><small>Chasis: {order.camion?.chasis ?? order.chasis ?? "—"}</small></article>
     </section>
+
+    <AuthorizedWorkPanel order={order} />
 
     {(order.cancelado_en || closed) && <div className="fabrication-message"><Icon name="info" size={18} /><div><strong>Especificaciones confirmadas</strong><p>El borrador está bloqueado por el estado actual de la Orden. Las versiones históricas siguen disponibles abajo.</p></div></div>}
     {!closed && <section className="panel fabrication-editor-panel">

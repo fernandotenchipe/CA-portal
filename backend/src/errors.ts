@@ -34,6 +34,24 @@ export function publicDatabaseError(error: unknown): HttpError {
     return new HttpError(422, "Los datos no cumplen las reglas del esquema.", "constraint_violation");
   }
   if (databaseError?.code === "P0001") {
+    if (databaseMessage.includes("La cotización requiere al menos un concepto")) {
+      return new HttpError(409, "No se puede emitir una cotización vacía. Agrega un trabajo de reparación, modificación o instalación; para fabricación, completa el modelo y la configuración con su concepto de carrocería y tarifa vigente.", "quote_requires_concept");
+    }
+    if (databaseMessage.includes("Sin modelo/configuración solo se emiten conceptos de servicio independientes")) {
+      return new HttpError(409, "Sin modelo y configuración de fabricación, solo puedes emitir conceptos independientes de reparación, modificación o instalación.", "quote_service_concepts_only");
+    }
+    if (databaseMessage.includes("Cada concepto manual requiere motivo y responsable")) {
+      return new HttpError(409, "Completa el motivo y el responsable del precio manual de cada concepto antes de emitir.", "quote_manual_price_audit_required");
+    }
+    if (databaseMessage.includes("Guarde la tarifa vigente de carrocería antes de emitir")) {
+      return new HttpError(409, "La tarifa de carrocería guardada en este borrador ya no es la vigente. Revisa y guarda el borrador para actualizar la tarifa antes de emitir.", "quote_body_tariff_stale");
+    }
+    if (databaseMessage.includes("Tarifa de accesorio inválida o desactualizada")) {
+      return new HttpError(409, "La tarifa de un accesorio guardada en este borrador ya no es vigente. Revisa y guarda el borrador antes de emitir.", "quote_accessory_tariff_stale");
+    }
+    if (databaseMessage.includes("Totales o número de conceptos de carrocería inconsistentes")) {
+      return new HttpError(409, "Los importes persistidos no coinciden con los conceptos de la revisión. Revisa y guarda el borrador para recalcularlos antes de emitir.", "quote_totals_inconsistent");
+    }
     if (databaseMessage.includes("No hay regla explícita vigente de compatibilidad")) {
       return new HttpError(409, "No existe una regla técnica vigente que autorice este modelo y tipo de carrocería. Solicita a Administración revisar la compatibilidad en el catálogo.", "model_compatibility_rule_missing");
     }

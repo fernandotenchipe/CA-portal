@@ -1,3 +1,5 @@
-import { QuoteFormPage } from "@/components/catalogo-cotizaciones";
+import { QuoteFormPage } from "@/components/cotizaciones-flexibles";
 
-export default function NuevaCotizacionPage() { return <QuoteFormPage />; }
+export default async function NuevaCotizacionPage({ searchParams }: { searchParams: Promise<{ cotizacion?: string; origen?: string }> }) {
+  return <QuoteFormPage searchParams={await searchParams} />;
+}

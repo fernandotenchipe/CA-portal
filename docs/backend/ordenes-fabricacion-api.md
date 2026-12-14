@@ -69,6 +69,10 @@ Confirmar:
 
 `GET .../:id/versiones` devuelve las especificaciones y snapshots históricos con metadatos de adjuntos, sin rutas privadas ni IDs de actor. Cada versión agrega el campo opcional y nullable `creada_por_nombre`, obtenido de `usuarios.nombre` mediante la relación `versiones_fabricacion.creada_por`. El campo será `null` si el perfil o su nombre no están disponibles; los usuarios inactivos siguen resolviéndose por nombre. No se devuelven UUID ni otros datos del perfil. Clientes que ignoren este campo conservan compatibilidad.
 
+Desde la migración de Cotizaciones Flexibles, el `contexto_snapshot` de una nueva versión confirmada puede contener `alcance_cotizado`, `trabajos_autorizados` y `trabajos_retirados`. Los objetos describen folio de cotización, revisión, tipo de trabajo, descripción, cantidad, modalidad y estado; los retirados también indican acción/motivo. Es un snapshot histórico derivado de aceptaciones vinculadas a la Hoja. No contiene precios, IVA ni importes. El alcance operativo se congela solo al confirmar una versión; las cotizaciones pendientes no se presentan como instrucciones aprobadas.
+
+`GET /api/ordenes-fabricacion/{id}` agrega `alcance_autorizado_actual` (autorizados y retirados, sin importes) y `alcance_pendiente_confirmar`. Este último compara el alcance aceptado actual con el del snapshot confirmado vigente para advertir que hace falta confirmar una versión nueva. El cálculo reutiliza `snapshot_trabajos_autorizados_orden_fabricacion` y no requiere permiso comercial ni devuelve datos de destinatario, precios o IVA.
+
 `POST .../:id/finalizar` no admite cuerpo. `POST .../:id/cancelar` exige `{ "motivo": "..." }`. Finalizar y cancelar se delegan a sus RPC; no se escriben estados directamente desde el backend.
 
 ## Evidencias privadas
@@ -110,4 +114,4 @@ No se usa ninguna RPC antigua de versiones ni se hace `UPDATE` directo a `ordene
 
 ## Estado de validación
 
-Las pruebas automatizadas verifican rutas, permisos, validaciones y contratos con dobles de prueba. Esta implementación no ejecuta escrituras en Supabase ni cargas Storage reales. La conexión con Storage y el SQL transaccional de fabricación requieren validación real en un PostgreSQL/Storage aislado antes de declarar integración completa.
+El 2026-12-12 se validaron en Supabase de desarrollo, dentro de una transacción exterior revertida, la creación y confirmación de cotizaciones sintéticas, importes e IVA, vínculo de aceptación y Hoja, cotización complementaria, ajuste/retiro y snapshot operativo sin datos monetarios. La Hoja y la Orden sintéticas se revirtieron; no quedaron filas de negocio ni auditoría de esa prueba. La suite backend aprobó 121 pruebas; dos pruebas opcionales de integración ajenas a este flujo se omitieron por requerir sus propios entornos. La prueba concurrente real de idempotencia dejó dos cotizaciones de borrador QA sintéticas (una por ejecución de verificación) con una revisión y auditoría cada una; están excluidas de listados ordinarios y se conservan como evidencia auditada, sin borrar historia. Storage no se probó en esta tarea.
