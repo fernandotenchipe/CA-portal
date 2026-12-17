@@ -158,6 +158,8 @@ export interface FabricacionModuleContract {
   getServiceTypes(documentId: string): Promise<string[]>;
   replaceServiceTypes(documentId: string, types: import("../modules/fabricacion/validation.js").ServiceType[], actor: AuthenticatedUser): Promise<string[]>;
   createFromDocument(documentId: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  createIndependent(requestId: string, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
+  linkDocument(orderId: string, documentId: string, revision: number, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
   saveDraft(orderId: string, revision: number, specifications: Record<string, unknown>, actor: AuthenticatedUser): Promise<Record<string, unknown>>;
   confirm(orderId: string, revision: number, fileIds: string[], actor: AuthenticatedUser): Promise<Record<string, unknown>>;
   listVersions(orderId: string): Promise<Record<string, unknown>[]>;

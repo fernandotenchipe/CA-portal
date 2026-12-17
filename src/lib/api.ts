@@ -538,7 +538,7 @@ export interface TrabajoPayload {
   descripcion: string;
   cantidad: number | null;
   unidad_medida: string | null;
-  precio_unitario: number | null;
+  precio_unitario?: number | null;
   observaciones: string | null;
 }
 

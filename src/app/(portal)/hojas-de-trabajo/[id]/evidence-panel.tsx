@@ -230,7 +230,7 @@ export function EvidencePanel({ documentoId, initialEvidence, canEdit, closed, o
   const signatures = evidence.filter((row) => row.categoria === "firma");
 
   return <article aria-labelledby="evidence-title" className="panel hoja-physical-panel evidence-panel">
-    <div className="panel-header"><div><p className="page-eyebrow">Archivos privados</p><h2 id="evidence-title">Fotografías y documentos</h2><p>Los archivos se cargan y descargan mediante autorizaciones temporales.</p></div><span className="status-pill">{evidence.length}</span></div>
+    <div className="panel-header"><div><p className="page-eyebrow">F · Fotografías y documentos</p><h2 id="evidence-title">Fotografías y documentos</h2><p>Archivos relacionados con este ingreso.</p></div><span className="status-pill">{evidence.length}</span></div>
     <div className="evidence-panel-body">
       {editable && <div className="evidence-upload-box">
         <div className="evidence-upload-actions"><label className="button-secondary evidence-file-picker" htmlFor={`evidence-file-${documentoId}`}><Icon name="plus" size={16} />Agregar archivo</label><input accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf" className="visually-hidden" disabled={uploading} id={`evidence-file-${documentoId}`} onChange={(event) => { const selected = event.currentTarget.files?.[0] ?? null; event.currentTarget.value = ""; setError(""); setNotice(""); if (selected) { const invalid = validateEvidenceUploadFile(selected); if (invalid) { setFile(null); setError(invalid); return; } setFile(selected); } }} type="file" />

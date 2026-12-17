@@ -1,9 +1,31 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
-import { cotizacionPuedeEmitirRevision, createCotizacionAndLoad, emitirRevisionCotizacion, formatCotizacionEstado, formatCotizacionMoney, getCotizacion, getCotizaciones, getCotizacionesHoja, getHistorialComercialUnidad, saveCotizacionDraft, shouldShowNoLinkedQuotes, versionBorradorGuardada } from "./cotizaciones-flexibles.ts";
+import { canCancelQuote, canCreateQuoteRevision, cotizacionPuedeEmitirRevision, createCotizacionAndLoad, emitirRevisionCotizacion, formatCotizacionEstado, formatCotizacionMoney, getCotizacion, getCotizaciones, getCotizacionesHoja, getHistorialComercialUnidad, saveCotizacionDraft, shouldShowNoLinkedQuotes, trabajosCotizadosAutorizados, versionBorradorGuardada, type Cotizacion } from "./cotizaciones-flexibles.ts";
 
 describe("Cotizaciones Flexibles frontend API", () => {
+  it("expone solo conceptos de revisiones aceptadas vinculadas a la Hoja y sin datos monetarios", () => {
+    const quotes = [{
+      folio_formateado: "COT-000001",
+      revisiones: [{ id: "r-accepted", numero_revision: 1, estado: "ACEPTADA" }, { id: "r-draft", numero_revision: 2, estado: "BORRADOR" }],
+      aceptaciones: [{ revision_id: "r-accepted", documento_corto_id: "sheet-1" }, { revision_id: "r-draft", documento_corto_id: "sheet-1" }],
+      conceptos: [
+        { revision_id: "r-accepted", descripcion_snapshot: "Instalar estribo", cantidad: 1, modalidad: "FIJO", accion_alcance: "AUTORIZAR", motivo_ajuste: null },
+        { revision_id: "r-draft", descripcion_snapshot: "Borrador pendiente", cantidad: 2, modalidad: "PIEZA", accion_alcance: "AUTORIZAR", motivo_ajuste: null },
+      ],
+    }] as unknown as Cotizacion[];
+    const work = trabajosCotizadosAutorizados(quotes, "sheet-1");
+    assert.deepEqual(work, [{ folioCotizacion: "COT-000001", revision: 1, descripcion: "Instalar estribo", cantidad: "1", modalidad: "FIJO", estado: "Autorizado" }]);
+    assert.equal(JSON.stringify(work).includes("precio"), false);
+  });
+  it("oculta acciones no permitidas para cotizaciones aceptadas y conserva revisiones de emitidas", () => {
+    assert.equal(canCreateQuoteRevision("ACEPTADA", false), false);
+    assert.equal(canCancelQuote("ACEPTADA", false), false);
+    assert.equal(canCreateQuoteRevision("EMITIDA", false), true);
+    assert.equal(canCancelQuote("EMITIDA", false), true);
+    assert.equal(canCancelQuote("CANCELADA", false), false);
+    assert.equal(canCreateQuoteRevision("EMITIDA", true), false);
+  });
   it("no presenta el estado vacío de cotizaciones cuando la consulta falló", () => {
     assert.equal(shouldShowNoLinkedQuotes(null, false, "No se pudo completar la operación."), false);
     assert.equal(shouldShowNoLinkedQuotes({ hoja: { folio_fisico: "HI-1", numero_serie: "SERIE" }, relacionadas: [], elegibles: [], orden_cerrada: false, total_relacionadas: 0 }, false, ""), true);
@@ -48,6 +70,33 @@ describe("Cotizaciones Flexibles frontend API", () => {
     assert.equal(formatCotizacionEstado("EMITIDA"), "Emitida");
     assert.match(formatCotizacionMoney("116.00"), /116/);
     assert.equal(formatCotizacionMoney(null), "—");
+  });
+
+  it("envía la configuración seleccionada sin modelo y la conserva en detalle", async () => {
+    const originalFetch = globalThis.fetch; const calls: Array<{ path: string; body: unknown }> = [];
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input), "http://local").pathname;
+      calls.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path === "/backend-api/cotizaciones") return new Response(JSON.stringify({ data: { id: "quote-1", cotizacion_id: "quote-1", revision_id: "revision-1", folio_formateado: "COT-TEST" } }), { status: 201 });
+      return new Response(JSON.stringify({ data: { id: "quote-1", revision_id: "revision-1", revisiones: [{ id: "revision-1" }], conceptos: [], aceptaciones: [], modelo_catalogo_id: null, configuracion_id: "config-1" } }), { status: 200 });
+    };
+    try {
+      const quote = await createCotizacionAndLoad({ accessToken: "opaque-test-token", payload: { cliente_id: null, unidad_id: null, modelo_catalogo_id: null, configuracion_id: "config-1", clave_idempotencia: "stable-key" } });
+      assert.equal((calls[0].body as Record<string, unknown>).modelo_catalogo_id, null);
+      assert.equal((calls[0].body as Record<string, unknown>).configuracion_id, "config-1");
+      assert.equal(quote.configuracion_id, "config-1");
+      assert.equal(quote.modelo_catalogo_id, null);
+    } finally { globalThis.fetch = originalFetch; }
+  });
+
+  it("deja seleccionar configuración sin modelo, muestra tarifa y advierte compatibilidad pendiente", async () => {
+    const source = await readFile("src/components/cotizaciones-flexibles.tsx", "utf8");
+    const form = source.slice(source.indexOf("export function QuoteFormPage"), source.indexOf("export function QuoteDetailPage"));
+    assert.match(form, /modelo_catalogo_id: modelId \|\| null, configuracion_id: configId \|\| null/);
+    assert.doesNotMatch(form, /<select disabled=\{!modelId\}/);
+    assert.match(form, /item\.tarifa_estado === "CON_PRECIO"/);
+    assert.match(form, /Compatibilidad técnica pendiente: se validará al identificar el camión y antes de confirmar la fabricación/);
+    assert.match(source, /quote\.configuracion_id && !quote\.modelo_catalogo_id/);
   });
 
   it("hidrata la respuesta parcial real de POST antes de exponer la cotización al formulario", async () => {

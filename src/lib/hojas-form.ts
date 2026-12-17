@@ -111,7 +111,6 @@ export interface TrabajoDraft {
   descripcion: string;
   cantidad: string;
   unidad_medida: string;
-  precio_unitario: string;
   observaciones: string;
 }
 
@@ -120,8 +119,7 @@ export interface RecepcionDraft {
   vendedor: string;
   tipo_combustible: string;
   nivel_combustible_porcentaje: string;
-  condiciones_ingreso: string;
-  observaciones: string;
+  estado_vehiculo_observaciones: string;
   recibido_por: string;
 }
 
@@ -139,8 +137,11 @@ export type TrabajoField = keyof TrabajoDraft;
 export type FieldErrors<F extends string> = Partial<Record<F, string>>;
 
 export const emptyHojaDraft = (): HojaDraft => ({ folio_fisico: "", cliente_id: "", unidad_id: "", observaciones: "", fecha_documento: "" });
-export const emptyTrabajoDraft = (): TrabajoDraft => ({ descripcion: "", cantidad: "", unidad_medida: "", precio_unitario: "", observaciones: "" });
-export const emptyRecepcionDraft = (): RecepcionDraft => ({ agencia: "", vendedor: "", tipo_combustible: "", nivel_combustible_porcentaje: "", condiciones_ingreso: "", observaciones: "", recibido_por: "" });
+export const emptyTrabajoDraft = (): TrabajoDraft => ({ descripcion: "", cantidad: "", unidad_medida: "", observaciones: "" });
+export const emptyRecepcionDraft = (): RecepcionDraft => ({ agencia: "", vendedor: "", tipo_combustible: "", nivel_combustible_porcentaje: "", estado_vehiculo_observaciones: "", recibido_por: "" });
+export function formatEstadoVehiculoObservaciones(condiciones: string | null | undefined, observaciones: string | null | undefined): string {
+  return [condiciones, observaciones].filter((value): value is string => Boolean(value?.trim())).join("\n");
+}
 export function updateHandoffDraft(draft: HandoffDraft, field: HandoffField, value: string): HandoffDraft { return { ...draft, [field]: value }; }
 export function toHandoffPayload(draft: HandoffDraft): DatosEntregaPayload | undefined {
   const entrega: DatosEntregaPayload = {};
@@ -192,8 +193,7 @@ export function toRecepcionPayload(draft: RecepcionDraft): RecepcionPayload | un
     ...(draft.tipo_combustible.trim() ? { tipo: draft.tipo_combustible.trim() } : {}),
     nivel_combustible_porcentaje: draft.nivel_combustible_porcentaje.trim() ? Number(draft.nivel_combustible_porcentaje) : null,
   };
-  if (draft.condiciones_ingreso.trim()) payload.condiciones_ingreso = draft.condiciones_ingreso.trim();
-  if (draft.observaciones.trim()) payload.observaciones = draft.observaciones.trim();
+  if (draft.estado_vehiculo_observaciones.trim()) payload.observaciones = draft.estado_vehiculo_observaciones.trim();
   if (draft.recibido_por.trim()) payload.recibido_por = { nombre: draft.recibido_por.trim() };
   return Object.keys(payload).length ? payload : undefined;
 }
@@ -202,8 +202,12 @@ export function toReceptionUpdatePayload(draft: RecepcionDraft, original: Recepc
   const payload: RecepcionPayload = {};
   if (draft.agencia !== (original?.agencia ?? "")) payload.agencia = draft.agencia.trim() || null;
   if (draft.vendedor !== (original?.vendedor ?? "")) payload.vendedor = draft.vendedor.trim() || null;
-  if (draft.condiciones_ingreso !== (original?.condiciones_ingreso ?? "")) payload.condiciones_ingreso = draft.condiciones_ingreso.trim() || null;
-  if (draft.observaciones !== (original?.observaciones_recepcion ?? "")) payload.observaciones = draft.observaciones.trim() || null;
+  const originalNotes = formatEstadoVehiculoObservaciones(original?.condiciones_ingreso, original?.observaciones_recepcion);
+  if (draft.estado_vehiculo_observaciones !== originalNotes) {
+    const combined = draft.estado_vehiculo_observaciones.trim() || null;
+    payload.condiciones_ingreso = combined;
+    payload.observaciones = null;
+  }
   if (draft.recibido_por !== (original?.recibido_por_nombre ?? "")) payload.recibido_por = { nombre: draft.recibido_por.trim() || null };
   const oldFuelLevel = original?.nivel_combustible_porcentaje === null || original?.nivel_combustible_porcentaje === undefined ? "" : String(original.nivel_combustible_porcentaje);
   const fuel: NonNullable<RecepcionPayload["combustible"]> = {};
@@ -232,25 +236,23 @@ export function toUpdateHojaPayload(draft: HojaDraft, original: DocumentoCorto):
 export function validateTrabajoDraft(draft: TrabajoDraft): FieldErrors<TrabajoField> {
   const errors: FieldErrors<TrabajoField> = {};
   if (!draft.descripcion.trim()) errors.descripcion = "La descripción del trabajo es obligatoria.";
-  const checkNumber = (field: "cantidad" | "precio_unitario", value: string) => {
+  const checkNumber = (field: "cantidad", value: string) => {
     if (!value.trim()) return;
     const number = Number(value);
-    if (!Number.isFinite(number) || number < (field === "cantidad" ? Number.EPSILON : 0)) errors[field] = field === "cantidad" ? "La cantidad debe ser mayor que cero." : "El precio debe ser cero o mayor.";
-    else if (field === "cantidad" && (value.split(".")[1]?.length ?? 0) > 3) errors[field] = "Admite hasta 3 decimales.";
-    else if (field === "precio_unitario" && (value.split(".")[1]?.length ?? 0) > 2) errors[field] = "Admite hasta 2 decimales.";
+    if (!Number.isFinite(number) || number < Number.EPSILON) errors[field] = "La cantidad debe ser mayor que cero.";
+    else if ((value.split(".")[1]?.length ?? 0) > 3) errors[field] = "Admite hasta 3 decimales.";
   };
   checkNumber("cantidad", draft.cantidad);
-  checkNumber("precio_unitario", draft.precio_unitario);
   return errors;
 }
 
 const optionalNumber = (value: string): number | null => value.trim() ? Number(value) : null;
 export function toTrabajoPayload(draft: TrabajoDraft): TrabajoPayload {
-  return { descripcion: draft.descripcion.trim(), cantidad: optionalNumber(draft.cantidad), unidad_medida: draft.unidad_medida.trim() || null, precio_unitario: optionalNumber(draft.precio_unitario), observaciones: draft.observaciones.trim() || null };
+  return { descripcion: draft.descripcion.trim(), cantidad: optionalNumber(draft.cantidad), unidad_medida: draft.unidad_medida.trim() || null, observaciones: draft.observaciones.trim() || null };
 }
 
 export function trabajoToDraft(trabajo: Trabajo): TrabajoDraft {
-  return { descripcion: trabajo.descripcion, cantidad: trabajo.cantidad ?? "", unidad_medida: trabajo.unidad_medida ?? "", precio_unitario: trabajo.precio_unitario ?? "", observaciones: trabajo.observaciones ?? "" };
+  return { descripcion: trabajo.descripcion, cantidad: trabajo.cantidad ?? "", unidad_medida: trabajo.unidad_medida ?? "", observaciones: trabajo.observaciones ?? "" };
 }
 
 export function canEditTrabajo(documento: DocumentoCorto, trabajo: Trabajo): boolean {
@@ -259,6 +261,11 @@ export function canEditTrabajo(documento: DocumentoCorto, trabajo: Trabajo): boo
 
 export function canFinalizeTrabajo(documento: DocumentoCorto, trabajo: Trabajo): boolean {
   return !documento.cancelado_en && trabajo.estado === "en_construccion";
+}
+
+export function canRecordVehicleDelivery(documento: DocumentoCorto): boolean {
+  const order = documento.orden_fabricacion;
+  return !order || order.cancelada || order.estado === "finalizado";
 }
 
 export function createSubmissionGuard() {

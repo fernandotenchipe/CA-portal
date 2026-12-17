@@ -29,6 +29,8 @@ function dependencies(overrides = {}) {
     async getServiceTypes() { return ["fabricacion_nueva"]; },
     async replaceServiceTypes(id, types, user) { calls.push(["services", id, types, user.id]); return types; },
     async createFromDocument(id, user) { calls.push(["create", id, user.id]); return { id: orderId, documento_corto_id: id }; },
+    async createIndependent(id, user) { calls.push(["independent", id, user.id]); return { id, documento_corto_id: null, alcance_autorizado_actual: { autorizados: [], retirados: [] } }; },
+    async linkDocument(id, documentId, revision, user) { calls.push(["link", id, documentId, revision, user.id]); return { id, documento_corto_id: documentId }; },
     async saveDraft(id, revision, specs, user) { calls.push(["draft", id, revision, specs, user.id]); return { id, revision_borrador: revision + 1 }; },
     async confirm(id, revision, files, user) { calls.push(["confirm", id, revision, files, user.id]); return { id, version: { numero_version: 1 } }; },
     async listVersions(id) { calls.push(["versions", id]); return []; },
@@ -83,6 +85,19 @@ describe("fabrication API", () => {
     });
   });
 
+  it("filters linked and pending orders before applying pagination", async () => {
+    current = dependencies();
+    await withServer(current.app, async (url) => {
+      const response = await request(url, "/api/ordenes-fabricacion?vinculacion=pendiente&limit=20&offset=40");
+      assert.equal(response.status, 200);
+      assert.deepEqual(current.calls.find((call) => call[0] === "list"), ["list", {
+        q: null, estado: null, cancelada: null, vinculacion: "pendiente", limit: 20, offset: 40,
+      }]);
+      const invalid = await request(url, "/api/ordenes-fabricacion?vinculacion=otro");
+      assert.equal(invalid.status, 400);
+    });
+  });
+
   it("creates and edits through validated contracts with the authenticated actor", async () => {
     current = dependencies();
     await withServer(current.app, async (url) => {
@@ -94,6 +109,33 @@ describe("fabrication API", () => {
       const draft = await request(url, `/api/ordenes-fabricacion/${orderId}/borrador`, "PATCH", { revision_borrador: 0, especificaciones: {} });
       assert.equal(draft.status, 200);
       assert.deepEqual(current.calls.find((call) => call[0] === "draft"), ["draft", orderId, 0, {}, actor.id]);
+    });
+  });
+
+  it("creates independently and links with the existing permissions without commercial data", async () => {
+    current = dependencies();
+    await withServer(current.app, async (url) => {
+      const created = await request(url, "/api/ordenes-fabricacion", "POST", { solicitud_id: orderId });
+      assert.equal(created.status, 201);
+      assert.equal((await created.text()).includes("precio"), false);
+      assert.deepEqual(current.calls[0], ["independent", orderId, actor.id]);
+      const linked = await request(url, `/api/ordenes-fabricacion/${orderId}/vincular-hoja`, "POST", { documento_corto_id: sheetId, revision_borrador: 0 });
+      assert.equal(linked.status, 200);
+      assert.deepEqual(current.calls[1], ["link", orderId, sheetId, 0, actor.id]);
+      assert.equal((await request(url, `/api/ordenes-fabricacion/${orderId}/vincular-hoja`, "POST", { documento_corto_id: sheetId, revision_borrador: 0 }, "bad")).status, 401);
+    });
+  });
+
+  it("rejects ambiguous order creation identifiers before calling either creation path", async () => {
+    current = dependencies();
+    await withServer(current.app, async (url) => {
+      const response = await request(url, "/api/ordenes-fabricacion", "POST", {
+        documento_corto_id: sheetId,
+        solicitud_id: orderId,
+      });
+      assert.equal(response.status, 422);
+      assert.equal((await response.json()).code, "ambiguous_creation_identifiers");
+      assert.equal(current.calls.some((call) => ["create", "independent"].includes(call[0])), false);
     });
   });
 
@@ -140,6 +182,15 @@ describe("fabrication API", () => {
       assert.deepEqual((await list.json()).data[0].tipos_servicio, ["fabricacion_nueva", "reparacion"]);
       const eligible = await request(url, "/api/ordenes-fabricacion/hojas-elegibles");
       assert.equal(eligible.status, 200);
+    });
+  });
+
+  it("passes eligible-sheet search and pagination filters to the repository", async () => {
+    current = dependencies();
+    await withServer(current.app, async (url) => {
+      const response = await request(url, "/api/ordenes-fabricacion/hojas-elegibles?q=AB-123&limit=20&offset=40");
+      assert.equal(response.status, 200);
+      assert.deepEqual(current.calls.find((call) => call[0] === "eligible"), ["eligible", { q: "AB-123", limit: 20, offset: 40 }]);
     });
   });
 

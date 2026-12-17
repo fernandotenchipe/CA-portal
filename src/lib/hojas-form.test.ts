@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { ApiError, addInventarioItem, createDocumentoCorto, createInventarioHoja, createTrabajo, finalizeDocumentoCorto, finalizeTrabajo, getAllClientes, getDocumentoCorto, getDocumentosCortos, getInventarioChecklists, getTrabajos, updateInventarioItem, updateRecepcionHoja, updateDocumentoCorto, updateTrabajo, type DocumentoCorto, type Trabajo, type Unidad } from "./api.ts";
-import { canEditTrabajo, canFinalizeTrabajo, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyHojaDraft, emptyHojaIngresoDraft, emptyRecepcionDraft, emptyTrabajoDraft, intakeSerialsMatch, mapHojaError, normalizeFolio, toCreateHojaIngresoPayload, toCreateHojaPayload, toHandoffPayload, toRecepcionPayload, toReceptionUpdatePayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, updateHandoffDraft, updateReceptionDraft, validateHojaIngresoDraft, validateHojaDraft, validateRecepcionDraft, validateTrabajoDraft } from "./hojas-form.ts";
+import { canEditTrabajo, canFinalizeTrabajo, canRecordVehicleDelivery, canUseHojas, canUseTrabajos, createSubmissionGuard, emptyHojaDraft, emptyHojaIngresoDraft, emptyRecepcionDraft, emptyTrabajoDraft, formatEstadoVehiculoObservaciones, intakeSerialsMatch, mapHojaError, normalizeFolio, toCreateHojaIngresoPayload, toCreateHojaPayload, toHandoffPayload, toRecepcionPayload, toReceptionUpdatePayload, toTrabajoPayload, toUpdateHojaPayload, unitsForCliente, updateHandoffDraft, updateReceptionDraft, validateHojaIngresoDraft, validateHojaDraft, validateRecepcionDraft, validateTrabajoDraft } from "./hojas-form.ts";
 
 const doc: DocumentoCorto = { id: "d-1", folio_fisico: "AB-001", folio_fisico_normalizado: "AB-001", unidad_id: "u-1", cliente_id: "c-1", cliente_nombre: "Cliente", numero_serie: "SERIE1", estado_trabajo: "en_construccion", finalizado_en: null, observaciones: null, fecha_documento: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25", cancelado_en: null };
 const work: Trabajo = { id: "t-1", documento_corto_id: doc.id, numero_orden: 1, descripcion: "Reparación", estado: "en_construccion", finalizado_en: null, cantidad: "2", unidad_medida: "pieza", precio_unitario: "100.00", importe: "200.00", observaciones: null, creado_en: "2026-11-25", actualizado_en: "2026-11-25" };
@@ -82,11 +82,10 @@ describe("Hojas cortas y trabajos: reglas de formulario", () => {
     assert.equal(canFinalizeTrabajo(doc, { ...work, estado: "finalizado" }), false);
   });
 
-  it("valida descripción, cantidad y precio sin inventar estados ni otros campos", () => {
+  it("valida indicaciones operativas sin exponer campos comerciales", () => {
     assert.deepEqual(validateTrabajoDraft(emptyTrabajoDraft()), { descripcion: "La descripción del trabajo es obligatoria." });
     assert.equal(validateTrabajoDraft({ ...emptyTrabajoDraft(), descripcion: "Piso", cantidad: "0" }).cantidad, "La cantidad debe ser mayor que cero.");
-    assert.equal(validateTrabajoDraft({ ...emptyTrabajoDraft(), descripcion: "Piso", precio_unitario: "1.999" }).precio_unitario, "Admite hasta 2 decimales.");
-    assert.deepEqual(toTrabajoPayload({ ...emptyTrabajoDraft(), descripcion: " Reparación ", cantidad: "2", precio_unitario: "0" }), { descripcion: "Reparación", cantidad: 2, unidad_medida: null, precio_unitario: 0, observaciones: null });
+    assert.deepEqual(toTrabajoPayload({ ...emptyTrabajoDraft(), descripcion: " Reparación ", cantidad: "2" }), { descripcion: "Reparación", cantidad: 2, unidad_medida: null, observaciones: null });
   });
 
   it("valida combustible entero de 0 a 100 y arma la recepción opcional", () => {
@@ -96,17 +95,58 @@ describe("Hojas cortas y trabajos: reglas de formulario", () => {
     assert.equal(validateRecepcionDraft({ ...empty, nivel_combustible_porcentaje: "100" }), null);
     for (const value of ["-1", "101", "12.5", "abc"]) assert.ok(validateRecepcionDraft({ ...empty, nivel_combustible_porcentaje: value }));
     assert.equal(toRecepcionPayload(empty), undefined);
-    assert.deepEqual(toRecepcionPayload({ ...empty, agencia: " Aguirre ", tipo_combustible: "Diésel", nivel_combustible_porcentaje: "75", recibido_por: " Ana " }), {
-      agencia: "Aguirre", combustible: { tipo: "Diésel", nivel_combustible_porcentaje: 75 }, recibido_por: { nombre: "Ana" },
+    assert.deepEqual(toRecepcionPayload({ ...empty, agencia: " Aguirre ", tipo_combustible: "Diésel", nivel_combustible_porcentaje: "75", estado_vehiculo_observaciones: " Golpes en puerta ", recibido_por: " Ana " }), {
+      agencia: "Aguirre", combustible: { tipo: "Diésel", nivel_combustible_porcentaje: 75 }, observaciones: "Golpes en puerta", recibido_por: { nombre: "Ana" },
     });
   });
 
   it("edita campos de recepción sin reconstruir snapshots históricos", () => {
     const original = { agencia: "Agencia", vendedor: "Vendedor", tipo_combustible: "Diésel", nivel_combustible_porcentaje: 50, condiciones_ingreso: "Correcto", observaciones_recepcion: "Inicial", recibido_por_nombre: "Recepción", cliente_nombre_snapshot: "Cliente histórico", cliente_telefono_snapshot: "5550001", cliente_correo_snapshot: "old@example.invalid", tipo_camion_snapshot: "Torton", marca_snapshot: "Marca antigua", modelo_snapshot: "Modelo antiguo", anio_snapshot: 2020, numero_serie_snapshot: "SERIE1", placas_snapshot: "AAA-001", color_snapshot: "Blanco", chasis_snapshot: "CH-1", persona_entrega_nombre: null, persona_recibe_vehiculo_nombre: null, fecha_hora_entrega_efectiva: null, observaciones_entrega: null };
-    const unchanged = { ...emptyRecepcionDraft(), agencia: "Agencia", vendedor: "Vendedor", tipo_combustible: "Diésel", nivel_combustible_porcentaje: "50", condiciones_ingreso: "Correcto", observaciones: "Inicial", recibido_por: "Recepción" };
+    const unchanged = { ...emptyRecepcionDraft(), agencia: "Agencia", vendedor: "Vendedor", tipo_combustible: "Diésel", nivel_combustible_porcentaje: "50", estado_vehiculo_observaciones: "Correcto\nInicial", recibido_por: "Recepción" };
     assert.deepEqual(toReceptionUpdatePayload(unchanged, original), {});
-    assert.deepEqual(toReceptionUpdatePayload({ ...unchanged, observaciones: "" }, original), { observaciones: null });
+    assert.equal(formatEstadoVehiculoObservaciones(original.condiciones_ingreso, original.observaciones_recepcion), "Correcto\nInicial");
+    assert.deepEqual(toReceptionUpdatePayload({ ...unchanged, estado_vehiculo_observaciones: "Todo en una sola nota libre" }, original), { condiciones_ingreso: "Todo en una sola nota libre", observaciones: null });
+    assert.equal(original.condiciones_ingreso, "Correcto");
+    assert.equal(original.observaciones_recepcion, "Inicial");
     assert.equal(original.marca_snapshot, "Marca antigua");
+  });
+
+  it("bloquea la entrega hasta que fabricación termine o se cancele", () => {
+    assert.equal(canRecordVehicleDelivery(doc), true);
+    assert.equal(canRecordVehicleDelivery({ ...doc, orden_fabricacion: { id: "o1", folio_digital: "OF-1", estado: "en_construccion", cancelada: false, revision_borrador: 1, ultima_version: null } }), false);
+    assert.equal(canRecordVehicleDelivery({ ...doc, orden_fabricacion: { id: "o1", folio_digital: "OF-1", estado: "finalizado", cancelada: false, revision_borrador: 1, ultima_version: 1 } }), true);
+    assert.equal(canRecordVehicleDelivery({ ...doc, orden_fabricacion: { id: "o1", folio_digital: "OF-1", estado: "en_construccion", cancelada: true, revision_borrador: 1, ultima_version: null } }), true);
+  });
+
+  it("presenta un solo campo de servicio y otro de estado del vehículo en creación y edición", async () => {
+    const form = await readFile("src/app/(portal)/hojas-de-trabajo/hojas-list.tsx", "utf8");
+    const detail = await readFile("src/app/(portal)/hojas-de-trabajo/[id]/hoja-detail.tsx", "utf8");
+    const reception = await readFile("src/app/(portal)/hojas-de-trabajo/[id]/hoja-fisica-panel.tsx", "utf8");
+    const evidence = await readFile("src/app/(portal)/hojas-de-trabajo/[id]/evidence-panel.tsx", "utf8");
+    assert.match(form, /C · Servicio solicitado[\s\S]*Selecciona uno o más servicios[\s\S]*¿Qué trabajo solicita el cliente\?/);
+    assert.match(form, /Estado del vehículo y observaciones[\s\S]*Golpes, rayones, daños existentes o incidencias durante la recepción/);
+    assert.doesNotMatch(form, /Condiciones de ingreso|Observaciones de recepción/);
+    assert.match(detail, /className="panel hoja-service-work-panel"[\s\S]*<h2 id="fabrication-sheet-title">Servicio solicitado<\/h2>[\s\S]*¿Qué trabajo solicita el cliente\?/);
+    assert.match(detail, /<label htmlFor="edit-hoja-notes">¿Qué trabajo solicita el cliente\?/);
+    assert.match(reception, /Estado del vehículo y observaciones/);
+    assert.match(reception, /formatEstadoVehiculoObservaciones/);
+    assert.match(reception, /Editar recepción/);
+    assert.match(reception, /!editingReception \? <dl/);
+    assert.doesNotMatch(reception, /Conserva los títulos visibles/);
+    assert.doesNotMatch(reception, /<label htmlFor="recepcion-condiciones">|<label htmlFor="recepcion-observaciones">/);
+    assert.match(detail, /<SheetQuotesPanel compact[\s\S]*<h3 id="trabajos-title">Trabajos operativos adicionales<\/h3>/);
+    assert.match(detail, /No hay trabajos operativos adicionales/);
+    assert.doesNotMatch(detail, /className="panel hoja-work-panel"/);
+    const quotePanel = await readFile("src/components/cotizaciones-flexibles.tsx", "utf8");
+    assert.match(quotePanel, /<h3>Trabajos autorizados<\/h3>/);
+    assert.doesNotMatch(quotePanel, /Trabajos acordados por cotización/);
+    assert.doesNotMatch(detail, /Precio unitario|<th>Importe/);
+    assert.match(detail, /Registrar entrega/);
+    assert.match(detail, /No se puede registrar la entrega mientras la Orden de Fabricación vinculada siga pendiente/);
+    assert.match(detail, /F\. Entrega y firmas/);
+    assert.match(evidence, /F · Fotografías y documentos/);
+    assert.match(reception, /G · Entrega/);
+    assert.match(reception, /Historial de aceptación de condiciones de ingreso/);
   });
 
   it("captura valores de entrega y recepción antes de ejecutar actualizadores diferidos", async () => {
@@ -130,7 +170,7 @@ describe("Hojas cortas y trabajos: reglas de formulario", () => {
     assert.equal(toHandoffPayload({ persona_entrega: " ", persona_recibe_vehiculo: "", observaciones: "" }), undefined);
 
     let reception = emptyRecepcionDraft();
-    for (const [field, value] of [["agencia", "Agencia prueba"], ["nivel_combustible_porcentaje", "75"], ["observaciones", "Ingreso capturado"]] as const) {
+    for (const [field, value] of [["agencia", "Agencia prueba"], ["nivel_combustible_porcentaje", "75"], ["estado_vehiculo_observaciones", "Ingreso capturado"]] as const) {
       const event: { currentTarget: { value: string } | null } = { currentTarget: { value } };
       const captured = event.currentTarget!.value;
       const deferred = (draft: typeof reception) => updateReceptionDraft(draft, field, captured);

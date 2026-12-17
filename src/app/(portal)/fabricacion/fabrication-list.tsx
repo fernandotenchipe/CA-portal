@@ -38,6 +38,7 @@ export function FabricationList() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [cancelled, setCancelled] = useState("");
+  const [linkStatus, setLinkStatus] = useState<"" | "vinculada" | "pendiente">("");
   const [page, setPage] = useState(0);
   const [rows, setRows] = useState<FabricationListRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -59,7 +60,8 @@ export function FabricationList() {
       try {
         const result = await getFabricationList({
           accessToken: await accessToken(), q: query, estado: status || undefined,
-          cancelada: cancelled === "" ? "" : cancelled === "true", limit: pageSize, offset: page * pageSize, signal: controller.signal,
+          cancelada: cancelled === "" ? "" : cancelled === "true", vinculacion: linkStatus || undefined,
+          limit: pageSize, offset: page * pageSize, signal: controller.signal,
         });
         if (active) { setRows(result.data); setTotal(result.total); }
       } catch (cause) {
@@ -70,30 +72,31 @@ export function FabricationList() {
     }
     void load();
     return () => { active = false; controller.abort(); };
-  }, [canRead, cancelled, page, query, refresh, router, signOut, status]);
+  }, [canRead, cancelled, linkStatus, page, query, refresh, router, signOut, status]);
 
   const totalPages = Math.ceil(total / pageSize);
   return <>
     <div className="page-heading">
-      <div><p className="page-eyebrow">Producción</p><h1 className="page-title">Órdenes de fabricación</h1><p className="page-subtitle">Órdenes digitales vinculadas a Hojas de Ingreso y sus versiones confirmadas.</p></div>
-      <Link aria-disabled={!canCreate} className={"button-primary" + (canCreate ? "" : " is-disabled")} href={canCreate ? "/fabricacion/nueva" : "/fabricacion"} onClick={(event) => { if (!canCreate) event.preventDefault(); }} title={canCreate ? "Crear desde una Hoja elegible" : "Tu cuenta no tiene permiso para crear órdenes"}><Icon name="plus" size={16} />Nueva orden</Link>
+      <div><p className="page-eyebrow">Producción</p><h1 className="page-title">Órdenes de fabricación</h1><p className="page-subtitle">Consulta las órdenes y su avance, vinculadas o pendientes de vincular a una Hoja de Ingreso.</p></div>
+      <Link aria-disabled={!canCreate} className={"button-primary" + (canCreate ? "" : " is-disabled")} href={canCreate ? "/fabricacion/nueva" : "/fabricacion"} onClick={(event) => { if (!canCreate) event.preventDefault(); }} title={canCreate ? "Crear desde una Hoja disponible" : "Tu cuenta no tiene permiso para crear órdenes"}><Icon name="plus" size={16} />Nueva orden</Link>
     </div>
     <section className="panel fabrication-list-panel" aria-label="Listado de órdenes">
       <div className="fabrication-toolbar">
         <label className="search-field"><Icon name="search" size={16} /><input aria-label="Buscar órdenes" onChange={(event) => setQueryInput(event.currentTarget.value)} placeholder="Buscar folio, cliente o serie" type="search" value={queryInput} /></label>
         <label className="fabrication-filter"><span>Estado</span><select onChange={(event) => { setStatus(event.currentTarget.value); setPage(0); }} value={status}><option value="">Todos</option><option value="en_construccion">En construcción</option><option value="finalizado">Fabricación terminada</option></select></label>
         <label className="fabrication-filter"><span>Cancelación</span><select onChange={(event) => { setCancelled(event.currentTarget.value); setPage(0); }} value={cancelled}><option value="">Todas</option><option value="false">No canceladas</option><option value="true">Canceladas</option></select></label>
+        <label className="fabrication-filter"><span>Hoja de Ingreso</span><select onChange={(event) => { setLinkStatus(event.currentTarget.value as "" | "vinculada" | "pendiente"); setPage(0); }} value={linkStatus}><option value="">Todas</option><option value="vinculada">Vinculadas</option><option value="pendiente">Pendientes de vincular</option></select></label>
         <button aria-label="Actualizar listado" className="button-secondary fabrication-refresh" disabled={loading} onClick={() => setRefresh((value) => value + 1)} type="button">Actualizar</button>
       </div>
       {!canRead ? <div className="fabrication-message fabrication-error"><Icon name="shield" size={18} /><div><strong>Sin permiso de consulta</strong><p>Se requiere el permiso de consulta de Órdenes de Fabricación.</p></div></div>
         : error ? <div className="fabrication-message fabrication-error" role="alert"><Icon name="info" size={18} /><div><strong>No se pudo cargar</strong><p>{error}</p><button className="text-link" onClick={() => setRefresh((value) => value + 1)} type="button">Reintentar consulta</button></div></div>
           : <div className="table-wrap"><table className="data-table fabrication-table"><thead><tr><th>Orden</th><th>Hoja vinculada</th><th>Cliente y camión</th><th>Carrocería</th><th>Estado</th><th>Versión</th><th>Creación</th><th></th></tr></thead>
             <tbody>{loading ? <tr><td className="list-state-cell" colSpan={8}><div className="loading-inline"><span className="spinner" />Cargando órdenes…</div></td></tr>
-              : !rows.length ? <tr><td className="list-state-cell" colSpan={8}><div className="empty-state"><span className="empty-icon"><Icon name="factory" size={22} /></span><strong>{query || status || cancelled ? "No se encontraron órdenes" : "Aún no hay órdenes"}</strong><p>{query || status || cancelled ? "Prueba otra búsqueda o cambia los filtros." : "Las órdenes aparecerán aquí al crearlas desde una Hoja de Ingreso elegible."}</p></div></td></tr>
+              : !rows.length ? <tr><td className="list-state-cell" colSpan={8}><div className="empty-state"><span className="empty-icon"><Icon name="factory" size={22} /></span><strong>{query || status || cancelled || linkStatus ? "No se encontraron órdenes" : "Aún no hay órdenes"}</strong><p>{query || status || cancelled || linkStatus ? "Prueba otra búsqueda o cambia los filtros." : "Las órdenes aparecerán aquí al crearlas, desde una Hoja de Ingreso o de forma independiente."}</p></div></td></tr>
                 : rows.map((row) => <tr key={row.id}>
                   <td><span className="unit-serial">{row.folio_digital}</span><span className="client-secondary">Actualizada {dateLabel(row.actualizado_en)}</span></td>
-                  <td><Link className="text-link" href={"/hojas-de-trabajo/" + row.documento_corto_id}>{row.folio_fisico}</Link></td>
-                  <td><span className="client-name">{row.cliente_nombre || "Sin cliente asociado"}</span><span className="client-secondary">{row.numero_serie} · {[row.marca, row.modelo].filter(Boolean).join(" ") || "Camión"}</span></td>
+                  <td>{row.documento_corto_id ? <Link className="text-link" href={"/hojas-de-trabajo/" + row.documento_corto_id}>{row.folio_fisico}</Link> : <span className="status-pill is-progress">Pendiente de vincular</span>}</td>
+                  <td><span className="client-name">{row.cliente_nombre || "Sin cliente asociado"}</span><span className="client-secondary">{row.numero_serie ? `${row.numero_serie} · ` : ""}{[row.marca, row.modelo].filter(Boolean).join(" ") || (row.numero_serie ? "Camión" : "Vehículo pendiente")}</span></td>
                   <td>Plataforma</td>
                   <td><span className={"status-pill fabrication-status " + (row.cancelada ? "is-canceled" : row.estado === "finalizado" ? "is-done" : "is-progress")}><i className="status-dot" />{stateLabel(row)}</span></td>
                   <td>{row.ultima_version ? "V" + row.ultima_version : <span className="muted-value">Sin confirmar</span>}</td>

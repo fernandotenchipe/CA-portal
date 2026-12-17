@@ -24,6 +24,7 @@ La lista puede combinar los tres valores y no admite repetidos. Se reemplaza den
 | GET | `/api/ordenes-fabricacion` | `ordenes_fabricacion.consultar` |
 | GET | `/api/ordenes-fabricacion/hojas-elegibles` | `ordenes_fabricacion.consultar` |
 | POST | `/api/ordenes-fabricacion` | `ordenes_fabricacion.crear` |
+| POST | `/api/ordenes-fabricacion/:id/vincular-hoja` | `ordenes_fabricacion.editar` |
 | GET | `/api/ordenes-fabricacion/:id` | `ordenes_fabricacion.consultar` |
 | PATCH | `/api/ordenes-fabricacion/:id/borrador` | `ordenes_fabricacion.editar` |
 | POST | `/api/ordenes-fabricacion/:id/confirmar` | `ordenes_fabricacion.confirmar` |
@@ -32,7 +33,11 @@ La lista puede combinar los tres valores y no admite repetidos. Se reemplaza den
 | POST | `/api/ordenes-fabricacion/:id/cancelar` | `ordenes_fabricacion.cancelar` |
 | POST | `/api/ordenes-fabricacion/:id/impresiones` | `ordenes_fabricacion.imprimir` |
 
-`GET /api/ordenes-fabricacion` acepta `q`, `estado` (`en_construccion` o `finalizado`), `cancelada`, `limit` (1–100, predeterminado 50) y `offset` (predeterminado 0). Las hojas elegibles requieren estar abiertas, tener la clasificación explícita `fabricacion_nueva` y no tener una orden.
+`GET /api/ordenes-fabricacion` acepta `q`, `estado` (`en_construccion` o `finalizado`), `cancelada`, `limit` (1–100, predeterminado 50) y `offset` (predeterminado 0). `GET /api/ordenes-fabricacion/hojas-elegibles` acepta `q`, `limit` y `offset`; la interfaz de vinculación consulta en páginas de 20. Las hojas elegibles requieren estar abiertas, tener la clasificación explícita `fabricacion_nueva` y no tener una orden.
+
+Para crear desde una Hoja, `POST /api/ordenes-fabricacion` conserva `{ "documento_corto_id": "uuid" }`. Para comenzar sin Hoja acepta `{ "solicitud_id": "uuid" }`: el cliente genera este UUID una vez y lo reutiliza ante respuestas inciertas. La solicitud debe usar exactamente una de esas formas; enviar ambos identificadores devuelve HTTP 422 `ambiguous_creation_identifiers` sin ejecutar la creación. La orden se crea en construcción, con `documento_corto_id`, `hoja`, `cliente` y `camion` nulos. El listado incluye las órdenes pendientes. El borrador sigue usando la revisión optimista existente.
+
+`POST /api/ordenes-fabricacion/:id/vincular-hoja` recibe `{ "documento_corto_id": "uuid", "revision_borrador": 1 }`. Vincula una sola vez a una Hoja abierta, clasificada para fabricación nueva y sin otra orden; devuelve el detalle actualizado y una revisión incrementada. Una vinculación idéntica repetida es idempotente. Reasignar o desvincular permanece prohibido. Guardar el borrador sigue disponible antes de vincular; confirmar y finalizar exigen Hoja mientras se define la regla comercial pendiente. El alcance cotizado se consulta a través de la Hoja después de vincular, sin importes comerciales en la respuesta de fabricación.
 
 Crear una Orden:
 
@@ -72,6 +77,8 @@ Confirmar:
 Desde la migración de Cotizaciones Flexibles, el `contexto_snapshot` de una nueva versión confirmada puede contener `alcance_cotizado`, `trabajos_autorizados` y `trabajos_retirados`. Los objetos describen folio de cotización, revisión, tipo de trabajo, descripción, cantidad, modalidad y estado; los retirados también indican acción/motivo. Es un snapshot histórico derivado de aceptaciones vinculadas a la Hoja. No contiene precios, IVA ni importes. El alcance operativo se congela solo al confirmar una versión; las cotizaciones pendientes no se presentan como instrucciones aprobadas.
 
 `GET /api/ordenes-fabricacion/{id}` agrega `alcance_autorizado_actual` (autorizados y retirados, sin importes) y `alcance_pendiente_confirmar`. Este último compara el alcance aceptado actual con el del snapshot confirmado vigente para advertir que hace falta confirmar una versión nueva. El cálculo reutiliza `snapshot_trabajos_autorizados_orden_fabricacion` y no requiere permiso comercial ni devuelve datos de destinatario, precios o IVA.
+
+La misma consulta agrega `especificaciones_cotizadas`: geometría y tipo de carrocería de conceptos `CARROCERIA` aceptados y vinculados a la Hoja, junto con folio/revisión y descripción snapshot. No incluye precios, cliente ni destinatario. El frontend precarga campos vacíos únicamente cuando el tipo es `PLATAFORMA`; conserva los valores capturados y advierte diferencias. Para otros tipos muestra la referencia y la advertencia, sin copiarla al formulario de plataforma.
 
 `POST .../:id/finalizar` no admite cuerpo. `POST .../:id/cancelar` exige `{ "motivo": "..." }`. Finalizar y cancelar se delegan a sus RPC; no se escriben estados directamente desde el backend.
 

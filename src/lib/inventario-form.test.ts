@@ -93,7 +93,7 @@ test("la grilla de captura declara dos columnas de escritorio y una columna móv
   assert.match(css, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.hoja-create-fields\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
   assert.match(css, /@media\s*\(max-width:\s*430px\)[\s\S]*?\.hoja-create-fields\s*\{[^}]*grid-template-columns:\s*1fr/);
   assert.match(route, /<HojasList createPage\s*\/>/);
-  for (const label of ["Datos maestros vinculados", "Teléfono", "Correo", "Número de serie", "Tipo de camión", "Marca", "Modelo", "Año", "Placas", "Color", "Chasis"]) assert.ok(form.includes(label), `falta el dato maestro ${label}`);
+  for (const label of ["Escribe manualmente la serie dos veces", "Teléfono", "Correo", "Número de serie", "Tipo de camión", "Marca", "Modelo", "Año", "Placas", "Color", "Chasis"]) assert.ok(form.includes(label), `falta el dato ${label}`);
   assert.match(form, /version\.codigo === "CA_GENERAL"/);
   assert.doesNotMatch(form, /version\.codigo === "CA_GENERAL" && version\.version === 1/);
   assert.doesNotMatch(form, /\{version\.nombre\} · v\{version\.version\}/);

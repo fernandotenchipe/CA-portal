@@ -86,3 +86,15 @@ Solo inspección estática y revisión textual; no se encontró PostgreSQL local
 - No se ejecutó supabase db push; el proyecto no tenía ledger supabase_migrations.schema_migrations, así que el historial local de migraciones documenta la aplicación manual, sin crear ni reconstruir el ledger. Respaldo focalizado recuperable: supabase/backups/fase973_preflight_20261209.sql.
 - No se modificó Storage ni se activaron correos/Resend. La aceptación puede registrarse sin comprobante; PDF definitivo y carga del comprobante permanecen fuera de esta fase.
 - Pendiente para una prueba HTTP completa de crear/emitir/aceptar: Administración debe cargar modelos, dimensiones/configuraciones y tarifas comerciales aprobadas. El frontend no precarga ni estima esos datos.
+
+## Cierre técnico de Órdenes de Fabricación independientes — 2026-12-16
+
+**Estado: IMPLEMENTADO — PENDIENTE DE ACEPTACIÓN OPERATIVA.** Se completó la creación de Órdenes sin Hoja, el guardado de borradores y la vinculación posterior; se conserva el flujo anterior de creación desde una Hoja. La migración autorizada `202612150002_fabricacion_independiente.sql` ya estaba aplicada en Supabase de desarrollo y no se volvió a ejecutar en esta fase.
+
+- Backend y frontend implementados con autenticación, actor, auditoría, RPC, clave idempotente de creación independiente y control de revisión. El selector de vinculación ofrece búsqueda/paginación; se limpian candidatos tras errores de lectura; el resultado incierto de una escritura se diferencia de un rechazo confirmado; el backend rechaza el envío simultáneo de los dos identificadores de creación.
+- Verificaciones dirigidas del cierre: 29/29 pruebas frontend de Fabricación; 10/10 pruebas HTTP de API con dependencias simuladas; typecheck frontend, build backend, ESLint dirigido y `git diff --check` aprobados. Estas pruebas no son una escritura HTTP real contra Supabase.
+- La última lectura disponible del esquema de desarrollo encontró cinco órdenes, dos versiones y cero órdenes sin Hoja. No se crearon registros sintéticos para esta tarea.
+- Aceptación operativa pendiente: la lectura de perfiles encontró el rol `LOGISTICA` activo pero ningún perfil de usuario activo con ese rol. No se creó ni habilitó una cuenta. La guía documenta la habilitación autorizada de una identidad existente y una prueba integral con una operación legítima: [guía de cierre operativo](../backend/cierre-prueba-operativa-fabricacion-independiente.md).
+- Concurrencia real entre transacciones sigue pendiente. No se debilitaron bloqueos, UNIQUE, auditoría ni controles de estado.
+- Restricciones provisionales: la Orden requiere Hoja para confirmar o finalizar; el flujo solo contempla plataformas; las evidencias requieren Hoja abierta para carga. La posibilidad de confirmar/iniciar fabricación antes del ingreso sigue pendiente de decisión comercial.
+- No se ejecutaron nuevas pruebas integrales, SQL, cambios en Supabase, migraciones ni despliegues. El historial de migraciones ausente continúa como deuda técnica transversal del ERP: [reconciliación pendiente](regularizacion-historial-migraciones-fabricacion.md).

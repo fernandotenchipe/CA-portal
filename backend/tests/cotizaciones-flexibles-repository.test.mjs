@@ -32,6 +32,33 @@ test("repository creates prospect-only quotes through the flexible RPC", async (
   assert.equal(result.cotizacion_id, quoteId);
 });
 
+test("quote detail exposes historical commercial and vehicle snapshots on every revision", async () => {
+  const snapshot = { id: revisionId, numero_revision: 1, estado: "EMITIDA", destinatario_nombre_snapshot: "Destinatario histórico", destinatario_empresa_snapshot: "Empresa histórica", numero_serie_snapshot: "SERIE-HISTORICA", marca_snapshot: "Marca histórica", modelo_snapshot: "Modelo histórico", anio_snapshot: 2019, configuracion_id: null, modelo_catalogo_id: null };
+  const { pool, calls } = createPool([
+    { rows: [{ id: quoteId, folio_formateado: "COT-000123", revision_id: revisionId, estado: "EMITIDA" }] },
+    { rows: [snapshot] }, { rows: [] }, { rows: [] },
+  ]);
+  const result = await new CatalogoCotizacionesRepository(pool).getQuote(quoteId);
+  assert.equal(result.revisiones[0].destinatario_nombre_snapshot, "Destinatario histórico");
+  assert.equal(result.revisiones[0].numero_serie_snapshot, "SERIE-HISTORICA");
+  const revisionsSql = calls.find((call) => call.sql.includes("FROM public.cotizacion_revisiones WHERE cotizacion_id=$1"));
+  assert.ok(revisionsSql);
+  for (const snapshotColumn of ["cliente_nombre_snapshot", "numero_serie_snapshot", "marca_snapshot", "modelo_snapshot", "anio_snapshot", "destinatario_nombre_snapshot", "destinatario_telefono_snapshot", "destinatario_correo_snapshot", "destinatario_empresa_snapshot"]) {
+    assert.match(revisionsSql.sql, new RegExp(snapshotColumn));
+  }
+});
+
+test("repository passes a selected configuration with a null model to the flexible RPC", async () => {
+  const configurationId = "91aab89f-6a0c-47f4-a1f5-3f04c4e91b91";
+  const { pool, calls } = createPool([{ rows: [], rowCount: 0 }, { rows: [], rowCount: 1 }, { rows: [{ cotizacion_id: quoteId, revision_id: revisionId, folio_formateado: "COT-000124" }], rowCount: 1 }]);
+  const repository = new CatalogoCotizacionesRepository(pool);
+  await repository.createQuote({ vigencia_dias: 30, clave_idempotencia: quoteId, destinatario_nombre: "Prospecto QA", modelo_catalogo_id: null, configuracion_id: configurationId }, actor);
+  const rpc = calls.find((call) => call.sql.includes("cotizacion_crear_flexible"));
+  assert.ok(rpc);
+  assert.equal(rpc.params[2], null);
+  assert.equal(rpc.params[3], configurationId);
+});
+
 test("repository sends manual service concepts to the flexible draft RPC", async () => {
   const { pool, calls } = createPool([{ rows: [], rowCount: 0 }, { rows: [], rowCount: 1 }, { rows: [{ id: revisionId }], rowCount: 1 }, { rows: [{ version_borrador: 4 }], rowCount: 1 }]);
   const repository = new CatalogoCotizacionesRepository(pool);

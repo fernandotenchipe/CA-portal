@@ -1,4 +1,12 @@
 import type { ChecklistItem, ChecklistVersion, DocumentoCorto, Trabajo } from "./api";
+import { formatEstadoVehiculoObservaciones } from "./hojas-form.ts";
+import type { TrabajoCotizadoAutorizado } from "./cotizaciones-flexibles";
+
+const serviceLabels: Record<string, string> = {
+  fabricacion_nueva: "Fabricación nueva",
+  reparacion: "Reparación",
+  modificacion: "Modificación",
+};
 
 const inventoryStates: Record<string, string> = {
   presente: "Presente",
@@ -6,7 +14,7 @@ const inventoryStates: Record<string, string> = {
   no_aplica: "No aplica",
 };
 
-export function buildHojaPrintData(documento: DocumentoCorto, trabajos: Trabajo[], checklist?: ChecklistVersion | null) {
+export function buildHojaPrintData(documento: DocumentoCorto, trabajos: Trabajo[], checklist?: ChecklistVersion | null, trabajosCotizados: TrabajoCotizadoAutorizado[] = []) {
   const recepcion = documento.recepcion ?? null;
   const orderByChecklistId = new Map((checklist?.elementos ?? []).map((item: ChecklistItem) => [item.id, item.orden]));
   const inventory = (documento.inventario?.elementos ?? []).map((item, index) => ({
@@ -39,22 +47,23 @@ export function buildHojaPrintData(documento: DocumentoCorto, trabajos: Trabajo[
       color: recepcion?.color_snapshot ?? null,
       chasis: recepcion?.chasis_snapshot ?? null,
     },
+    servicios: (documento.tipos_servicio ?? []).map((type) => serviceLabels[type] ?? type),
     solicitud: documento.observaciones,
     trabajos: trabajos.map((trabajo) => ({
       numero: trabajo.numero_orden,
       descripcion: trabajo.descripcion,
       cantidad: trabajo.cantidad,
       unidadMedida: trabajo.unidad_medida,
-      precioUnitario: trabajo.precio_unitario,
-      importe: trabajo.importe,
       observaciones: trabajo.observaciones,
       estado: trabajo.estado === "finalizado" ? "Finalizado" : "En construcción",
     })),
+    trabajosCotizados,
     recepcion: {
       combustible: recepcion?.tipo_combustible ?? null,
       nivelCombustible: recepcion?.nivel_combustible_porcentaje ?? null,
       condiciones: recepcion?.condiciones_ingreso ?? null,
       observaciones: recepcion?.observaciones_recepcion ?? null,
+      estadoVehiculoObservaciones: formatEstadoVehiculoObservaciones(recepcion?.condiciones_ingreso, recepcion?.observaciones_recepcion) || null,
       recibidoPor: recepcion?.recibido_por_nombre ?? null,
     },
     inventario: inventory.map(({ etiqueta, estado, observaciones }) => ({

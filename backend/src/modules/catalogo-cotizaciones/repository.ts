@@ -282,7 +282,11 @@ export class CatalogoCotizacionesRepository {
     if (!base.rows[0]) return null;
     const quote = base.rows[0] as Record<string, unknown>;
     const [revisions, concepts, accepts] = await Promise.all([
-      executor.query(`SELECT id,numero_revision,estado,version_borrador,vigencia_dias,moneda,emitida_en,vence_en,subtotal_bruto,neto,iva,total_bruto,observaciones,creada_en
+      executor.query(`SELECT id,numero_revision,estado,version_borrador,
+          cliente_nombre_snapshot,numero_serie_snapshot,marca_snapshot,modelo_snapshot,anio_snapshot,
+          modelo_catalogo_id,configuracion_id,destinatario_nombre_snapshot,destinatario_telefono_snapshot,
+          destinatario_correo_snapshot,destinatario_empresa_snapshot,
+          vigencia_dias,moneda,emitida_en,vence_en,subtotal_bruto,neto,iva,total_bruto,observaciones,creada_en
         FROM public.cotizacion_revisiones WHERE cotizacion_id=$1 ORDER BY numero_revision DESC`,[id]),
       executor.query(`SELECT cc.id,cc.revision_id,cc.tipo,cc.accesorio_id,cc.descripcion_snapshot,cc.modalidad,cc.cantidad,
           cc.precio_unitario_bruto,cc.precio_unitario_capturado,cc.modo_captura_precio,cc.importe_bruto,cc.tasa_iva,cc.neto,cc.iva,

@@ -19,9 +19,9 @@ export interface FabricationSpecs {
 }
 
 export interface FabricationListRow {
-  id: string; documento_corto_id: string; folio_digital: string; estado: "en_construccion" | "finalizado"; cancelada: boolean;
+  id: string; documento_corto_id: string | null; folio_digital: string; estado: "en_construccion" | "finalizado"; cancelada: boolean;
   creado_en: string; actualizado_en: string; revision_borrador: number; folio_fisico: string; estado_hoja: string;
-  unidad_id: string; numero_serie: string; tipo_camion: string | null; marca: string | null; modelo: string | null;
+  unidad_id: string | null; numero_serie: string | null; tipo_camion: string | null; marca: string | null; modelo: string | null;
   anio: number | null; placas: string | null; color: string | null; chasis: string | null; cliente_id: string | null; cliente_nombre: string | null;
   ultima_version: number | null;
 }
@@ -40,13 +40,55 @@ export interface FabricationEvidence {
 
 export interface FabricationOrder extends FabricationListRow {
   especificaciones_borrador: FabricationSpecs; finalizado_en: string | null; cancelado_en: string | null; motivo_cancelacion: string | null;
-  hoja: { id: string; folio_fisico: string; fecha_documento: string | null; estado: string };
+  hoja: { id: string; folio_fisico: string; fecha_documento: string | null; estado: string } | null;
   cliente: { id: string | null; nombre: string | null; razon_social: string | null } | null;
-  camion: { id: string; numero_serie: string; tipo_camion: string | null; marca: string | null; modelo: string | null; anio: number | null; placas: string | null; color: string | null; chasis: string | null };
+  camion: { id: string; numero_serie: string; tipo_camion: string | null; marca: string | null; modelo: string | null; anio: number | null; placas: string | null; color: string | null; chasis: string | null } | null;
   tipos_servicio: ServiceType[]; evidencias: FabricationEvidence[];
   alcance_autorizado_actual?: { autorizados: AuthorizedCommercialWork[]; retirados: AuthorizedCommercialWork[] } | null;
   alcance_pendiente_confirmar?: boolean;
+  especificaciones_cotizadas?: QuotedBodySpecification[];
   ultima_version_detalle: { id: string; numero_version: number; revision_borrador: number; creada_en: string } | null;
+}
+
+export interface QuotedBodySpecification {
+  folio_cotizacion: string; numero_revision: number; descripcion_cotizada?: string; tipo_carroceria_codigo: string; tipo_carroceria: string;
+  largo_pies: number | string; ancho_pies: number | string; alto_metros: number | string;
+}
+
+export function prepareFabricationSpecPrefill(
+  existing: FabricationSpecs,
+  quotes: readonly QuotedBodySpecification[] | undefined,
+): { specifications: FabricationSpecs; warning: string } {
+  if (!quotes?.length) return { specifications: existing, warning: "" };
+  const signature = (quote: QuotedBodySpecification) => [quote.tipo_carroceria_codigo, quote.largo_pies, quote.ancho_pies, quote.alto_metros].join("|");
+  const unique = [...new Map(quotes.map((quote) => [signature(quote), quote])).values()];
+  if (unique.length !== 1) {
+    return { specifications: existing, warning: "Hay varias carrocerías aceptadas con especificaciones distintas. No se precargaron datos para evitar mezclar instrucciones." };
+  }
+  const quote = unique[0];
+  const dims = `${Number(quote.largo_pies).toFixed(2)} × ${Number(quote.ancho_pies).toFixed(2)} pies · ${Number(quote.alto_metros).toFixed(3)} m`;
+  const source = `${quote.folio_cotizacion}, revisión ${quote.numero_revision}`;
+  if (quote.tipo_carroceria_codigo.trim().toUpperCase() !== "PLATAFORMA") {
+    const quotedLabel = quote.descripcion_cotizada?.trim() || `${quote.tipo_carroceria} (${dims})`;
+    return { specifications: existing, warning: `${source} especifica ${quotedLabel}, pero el módulo de fabricación actual solo admite Plataforma. No se copiaron esos datos al formulario para evitar instrucciones de otro tipo de carrocería.` };
+  }
+  const quoteDimensions = { largo_pies: Number(quote.largo_pies), ancho_pies: Number(quote.ancho_pies), alto_metros: Number(quote.alto_metros) };
+  const dimensions = { ...(existing.dimensiones ?? {}) };
+  const labels = { largo_pies: "largo", ancho_pies: "ancho", alto_metros: "alto" } as const;
+  const differences: string[] = [];
+  for (const key of Object.keys(quoteDimensions) as Array<keyof typeof quoteDimensions>) {
+    const current = dimensions[key];
+    if (current === undefined) dimensions[key] = quoteDimensions[key];
+    else if (Number(current) !== quoteDimensions[key]) differences.push(labels[key]);
+  }
+  const specifications: FabricationSpecs = { ...existing, tipo_carroceria: existing.tipo_carroceria ?? "plataforma" };
+  if (Object.keys(dimensions).length) specifications.dimensiones = dimensions;
+  return {
+    specifications,
+    warning: differences.length
+      ? `${source} cotiza dimensiones distintas (${dims}). Se conservaron las dimensiones que ya estaban capturadas en la Orden (${differences.join(", ")}).`
+      : "",
+  };
 }
 
 export interface AuthorizedCommercialWork {
@@ -245,6 +287,10 @@ export function fabricationErrorMessage(error: unknown, fallback = "No se pudo c
   return error.message || fallback;
 }
 
+export function isFabricationWriteOutcomeUncertain(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 0 || error.status >= 500);
+}
+
 async function apiRequest<T>(path: string, accessToken: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   let response: Response;
   try {
@@ -271,15 +317,16 @@ function requireData<T>(result: { data?: T }, message: string): T {
   return result.data;
 }
 
-function queryString(args: { q?: string; limit: number; offset: number; estado?: string; cancelada?: boolean | "" }): string {
+function queryString(args: { q?: string; limit: number; offset: number; estado?: string; cancelada?: boolean | ""; vinculacion?: string }): string {
   const params = new URLSearchParams({ limit: String(args.limit), offset: String(args.offset) });
   if (args.q) params.set("q", args.q);
   if (args.estado) params.set("estado", args.estado);
   if (args.cancelada !== undefined && args.cancelada !== "") params.set("cancelada", String(args.cancelada));
+  if (args.vinculacion) params.set("vinculacion", args.vinculacion);
   return "?" + params.toString();
 }
 
-export function getFabricationList(args: { accessToken: string; q?: string; estado?: string; cancelada?: boolean | ""; limit: number; offset: number; signal?: AbortSignal }): Promise<ApiPage<FabricationListRow>> {
+export function getFabricationList(args: { accessToken: string; q?: string; estado?: string; cancelada?: boolean | ""; vinculacion?: "vinculada" | "pendiente"; limit: number; offset: number; signal?: AbortSignal }): Promise<ApiPage<FabricationListRow>> {
   return apiRequest("/ordenes-fabricacion" + queryString(args), args.accessToken, { signal: args.signal });
 }
 
@@ -291,8 +338,12 @@ export async function getFabricationOrder(args: { accessToken: string; orderId: 
   return requireData(await apiRequest<{ data?: FabricationOrder }>("/ordenes-fabricacion/" + encodeURIComponent(args.orderId), args.accessToken, { signal: args.signal }), "No se pudo leer la Orden.");
 }
 
-export async function createFabricationOrder(args: { accessToken: string; sheetId: string }): Promise<FabricationOrder> {
-  return requireData(await apiRequest<{ data?: FabricationOrder }>("/ordenes-fabricacion", args.accessToken, { method: "POST", body: { documento_corto_id: args.sheetId } }), "No se pudo confirmar la creación de la Orden.");
+export async function createFabricationOrder(args: { accessToken: string; sheetId?: string; requestId?: string }): Promise<FabricationOrder> {
+  return requireData(await apiRequest<{ data?: FabricationOrder }>("/ordenes-fabricacion", args.accessToken, { method: "POST", body: args.sheetId ? { documento_corto_id: args.sheetId } : { solicitud_id: args.requestId } }), "No se pudo confirmar la creación de la Orden.");
+}
+
+export async function linkFabricationSheet(args: { accessToken: string; orderId: string; sheetId: string; revision: number }): Promise<FabricationOrder> {
+  return requireData(await apiRequest<{ data?: FabricationOrder }>(`/ordenes-fabricacion/${encodeURIComponent(args.orderId)}/vincular-hoja`, args.accessToken, { method: "POST", body: { documento_corto_id: args.sheetId, revision_borrador: args.revision } }), "No se pudo vincular la Hoja.");
 }
 
 export async function saveFabricationDraft(args: { accessToken: string; orderId: string; revision: number; specifications: FabricationSpecs }): Promise<FabricationOrder> {

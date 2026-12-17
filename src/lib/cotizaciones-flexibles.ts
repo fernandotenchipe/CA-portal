@@ -14,7 +14,11 @@ export interface CotizacionRevision {
   id: string; numero_revision: number; estado: string; version_borrador: number; vigencia_dias: number;
   moneda: string; emitida_en: string | null; vence_en: string | null; subtotal_bruto: number | string | null;
   neto: number | string | null; iva: number | string | null; total_bruto: number | string | null; observaciones: string | null;
-  creada_en: string;
+  creada_en: string; cliente_nombre_snapshot: string | null; numero_serie_snapshot: string | null;
+  marca_snapshot: string | null; modelo_snapshot: string | null; anio_snapshot: number | null;
+  modelo_catalogo_id: string | null; configuracion_id: string | null;
+  destinatario_nombre_snapshot: string | null; destinatario_telefono_snapshot: string | null;
+  destinatario_correo_snapshot: string | null; destinatario_empresa_snapshot: string | null;
 }
 
 export interface Cotizacion {
@@ -29,6 +33,14 @@ export interface Cotizacion {
   iva: number | string | null; total_bruto: number | string | null; observaciones: string | null; revision_creada_en: string;
   revisiones: CotizacionRevision[]; conceptos: CotizacionConcepto[];
   aceptaciones: Array<{ id: string; revision_id: string; documento_corto_id: string | null; aceptada_en: string; nombre_aceptante: string | null }>;
+}
+
+export function canCreateQuoteRevision(state: string, cancelled: boolean): boolean {
+  return !cancelled && ["EMITIDA", "RECHAZADA", "SUSTITUIDA", "VENCIDA"].includes(state);
+}
+
+export function canCancelQuote(state: string, cancelled: boolean): boolean {
+  return !cancelled && state !== "ACEPTADA" && state !== "CANCELADA";
 }
 
 /** A detail-page emission enters the same persisted-draft flow as the editor. */
@@ -73,6 +85,36 @@ export function shouldShowNoLinkedQuotes(data: CotizacionesHoja | null, loading:
 }
 
 export interface HistorialComercialUnidad { unidad: { numero_serie: string; marca: string | null; modelo: string | null; anio: number | null }; data: Cotizacion[]; total: number; limit: number; offset: number }
+
+export interface TrabajoCotizadoAutorizado {
+  folioCotizacion: string;
+  revision: number;
+  descripcion: string;
+  cantidad: string;
+  modalidad: string;
+  estado: "Autorizado" | "Ajuste autorizado" | "Reemplazo autorizado" | "Retirado";
+}
+
+/** Construye solo referencias operativas con aceptación registrada para esta hoja; nunca devuelve importes. */
+export function trabajosCotizadosAutorizados(cotizaciones: readonly Cotizacion[], documentoId: string): TrabajoCotizadoAutorizado[] {
+  return cotizaciones.flatMap((quote) => {
+    const acceptedRevisionIds = [...new Set(quote.aceptaciones.filter((row) => row.documento_corto_id === documentoId).map((row) => row.revision_id))];
+    return acceptedRevisionIds.flatMap((revisionId) => {
+      const revision = quote.revisiones.find((row) => row.id === revisionId && row.estado === "ACEPTADA");
+      if (!revision) return [];
+      return quote.conceptos.filter((concept) => concept.revision_id === revision.id).map((concept) => ({
+        folioCotizacion: quote.folio_formateado,
+        revision: revision.numero_revision,
+        descripcion: concept.descripcion_snapshot,
+        cantidad: String(concept.cantidad),
+        modalidad: concept.modalidad,
+        estado: concept.accion_alcance === "RETIRAR" ? "Retirado" as const
+          : concept.accion_alcance === "AJUSTAR" ? "Ajuste autorizado" as const
+            : concept.accion_alcance === "REEMPLAZAR" ? "Reemplazo autorizado" as const : "Autorizado" as const,
+      }));
+    });
+  });
+}
 
 async function request<T>(path: string, accessToken: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   let response: Response;

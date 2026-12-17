@@ -13,12 +13,14 @@ import { buildConfirmedFabricationVersionDiffs } from "@/lib/fabricacion-version
 import {
   PLATFORM_COMPONENTS, canUploadFabricationEvidence, canUseFabrication, cancelFabrication, completePlatformSpecifications, confirmFabrication,
   confirmFabricationEvidence, deleteFabricationEvidence, downloadFabricationEvidence, fabricationErrorMessage,
-  finalizeFabrication, getFabricationEvidence, getFabricationOrder, getFabricationVersions, isFabricationVersion, logFabricationPrint,
-  requestFabricationEvidenceUpload, saveFabricationDraft, uploadFabricationEvidence, validatePlatformDraft,
+  finalizeFabrication, getEligibleSheets, getFabricationEvidence, getFabricationOrder, getFabricationVersions, isFabricationVersion, linkFabricationSheet, logFabricationPrint,
+  prepareFabricationSpecPrefill, requestFabricationEvidenceUpload, saveFabricationDraft, uploadFabricationEvidence, validatePlatformDraft,
   sameFabricationDraft, updateSelectedId, validateFabricationEvidenceFile,
   type ComponentKey, type ComponentState, type FabricationEvidence, type FabricationOrder, type FabricationSpecs,
-  type FabricationVersion, type EvidenceUploadRequest,
+  type FabricationVersion, type EvidenceUploadRequest, type EligibleSheet,
 } from "@/lib/fabricacion";
+
+const eligibleSheetsPageSize = 20;
 
 const dimensionFields = [
   { key: "largo_pies" as const, label: "Largo exterior", unit: "pies" },
@@ -181,6 +183,16 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
   const canDownload = canUseFabrication(permissionList, "descargar");
   const canPrint = canUseFabrication(permissionList, "imprimir");
   const [order, setOrder] = useState<FabricationOrder | null>(null);
+  const [eligibleSheets, setEligibleSheets] = useState<EligibleSheet[]>([]);
+  const [eligibleSearchInput, setEligibleSearchInput] = useState("");
+  const [eligibleQuery, setEligibleQuery] = useState("");
+  const [eligiblePage, setEligiblePage] = useState(0);
+  const [eligibleTotal, setEligibleTotal] = useState(0);
+  const [eligibleLoading, setEligibleLoading] = useState(false);
+  const [eligibleError, setEligibleError] = useState("");
+  const [eligibleRefresh, setEligibleRefresh] = useState(0);
+  const [selectedSheet, setSelectedSheet] = useState("");
+  const [linkError, setLinkError] = useState("");
   const [versions, setVersions] = useState<FabricationVersion[]>([]);
   const [evidence, setEvidence] = useState<FabricationEvidence[]>([]);
   const [form, setForm] = useState<PlatformForm>(() => formFromSpecs({ tipo_carroceria: "plataforma" }));
@@ -188,6 +200,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [quotedSpecWarning, setQuotedSpecWarning] = useState("");
   const [conflict, setConflict] = useState(false);
   const [versionOpen, setVersionOpen] = useState<string | null>(null);
   const [versionDiffOpen, setVersionDiffOpen] = useState<number | null>(null);
@@ -217,10 +230,12 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
         getFabricationVersions({ accessToken, orderId, signal }),
         getFabricationEvidence({ accessToken, orderId, signal }),
       ]);
+      const prefill = prepareFabricationSpecPrefill(loadedOrder.especificaciones_borrador ?? {}, loadedOrder.especificaciones_cotizadas);
       setOrder(loadedOrder);
       setVersions(loadedVersions);
       setEvidence(loadedEvidence);
-      setForm(formFromSpecs(loadedOrder.especificaciones_borrador));
+      setForm(formFromSpecs(prefill.specifications));
+      setQuotedSpecWarning(prefill.warning);
     } catch (cause) {
       if (signal?.aborted) return;
       setError(fabricationErrorMessage(cause, "No se pudo cargar la Orden."));
@@ -233,6 +248,26 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
     const timer = window.setTimeout(() => { void load(controller.signal); }, 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [load, refresh]);
+
+  const unlinkedOrderId = order && !order.documento_corto_id ? order.id : null;
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setEligibleQuery(eligibleSearchInput.trim()); setEligiblePage(0); setSelectedSheet(""); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [eligibleSearchInput]);
+
+  useEffect(() => {
+    if (!unlinkedOrderId || !canEdit) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setEligibleLoading(true); setEligibleError(""); setEligibleSheets([]); setEligibleTotal(0); setSelectedSheet("");
+      void currentToken().then((accessToken) => getEligibleSheets({ accessToken, q: eligibleQuery, limit: eligibleSheetsPageSize, offset: eligiblePage * eligibleSheetsPageSize })).then((result) => {
+        if (active) { setEligibleSheets(result.data); setEligibleTotal(result.total); }
+      }).catch((cause) => {
+        if (active) { setEligibleSheets([]); setEligibleTotal(0); setSelectedSheet(""); setEligibleError(fabricationErrorMessage(cause, "No se pudieron consultar las Hojas elegibles.")); }
+      }).finally(() => { if (active) setEligibleLoading(false); });
+    }, 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [unlinkedOrderId, canEdit, eligibleQuery, eligiblePage, eligibleRefresh]);
 
   useEffect(() => {
     if (!printPending || !printVersion) return;
@@ -261,7 +296,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
   const closed = Boolean(order && (order.estado !== "en_construccion" || order.cancelado_en));
   const formErrors = validatePlatformDraft(formSpecs);
   const selectedFileError = file ? validateFabricationEvidenceFile(file) : null;
-  const canStartFileUpload = canUploadFabricationEvidence({ canEdit, closed, busy: fileBusy, pending: Boolean(pendingUpload), file });
+  const canStartFileUpload = Boolean(order?.documento_corto_id) && canUploadFabricationEvidence({ canEdit, closed, busy: fileBusy, pending: Boolean(pendingUpload), file });
   const complete = completePlatformSpecifications(formSpecs);
   const componentsByGroup = useMemo(() => {
     const groups = new Map<string, typeof PLATFORM_COMPONENTS>();
@@ -292,6 +327,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
 
   async function confirmVersion() {
     if (!order || !canConfirm || closed || operationGuard.current) return;
+    if (!order.documento_corto_id) { setError("Vincula una Hoja de Ingreso antes de confirmar especificaciones."); return; }
     if (!complete) { setError("Para confirmar, captura Plataforma y las tres dimensiones exteriores positivas."); return; }
     operationGuard.current = true; setSaving(true); setError(""); setNotice("");
     try {
@@ -317,6 +353,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
 
   async function finalizeOrder() {
     if (!order || !canFinalize || closed || !order.ultima_version) return;
+    if (!order.documento_corto_id) { setError("Vincula una Hoja de Ingreso antes de finalizar."); return; }
     if (!window.confirm("¿Finalizar la fabricación de esta Orden?")) return;
     setSaving(true); setError(""); setNotice("");
     try {
@@ -411,6 +448,16 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
     finally { setSaving(false); }
   }
 
+  async function linkSheet() {
+    if (!order || !canEdit || !selectedSheet || saving || dirty) return;
+    setSaving(true); setLinkError("");
+    try {
+      const linked = await linkFabricationSheet({ accessToken: await currentToken(), orderId, sheetId: selectedSheet, revision: Number(order.revision_borrador) });
+      setOrder(linked); setSelectedSheet(""); setRefresh((value) => value + 1); setNotice("Hoja vinculada. Las especificaciones del borrador se conservaron.");
+    } catch (cause) { setLinkError(fabricationErrorMessage(cause, "No se pudo vincular la Hoja.")); }
+    finally { setSaving(false); }
+  }
+
   if (!canRead) return <section className="panel fabrication-message fabrication-error"><Icon name="shield" size={18} /><div><strong>Sin permiso de consulta</strong><p>Tu perfil no puede consultar esta Orden.</p></div></section>;
   if (loading && !order) return <div className="loading-inline"><span className="spinner" />Cargando Orden de Fabricación…</div>;
   if (!order) return <section className="panel fabrication-message fabrication-error" role="alert"><Icon name="info" size={18} /><div><strong>No se pudo abrir la Orden</strong><p>{error || "La Orden no está disponible."}</p><button className="button-secondary" onClick={() => setRefresh((value) => value + 1)} type="button">Reintentar</button><Link className="text-link" href="/fabricacion">Volver al listado</Link></div></section>;
@@ -419,7 +466,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
     <div className="fabrication-screen-view">
     <div className="fabrication-back-row"><Link className="text-link" href="/fabricacion">← Volver a órdenes</Link></div>
     <div className="page-heading fabrication-detail-heading">
-      <div><p className="page-eyebrow">Fabricación · Plataforma</p><h1 className="page-title">Orden de Fabricación #{order.folio_digital}</h1><p className="page-subtitle">Hoja {order.hoja?.folio_fisico ?? order.folio_fisico} · {order.cliente?.nombre ?? order.cliente_nombre ?? "Sin cliente asociado"} · {order.camion?.numero_serie ?? order.numero_serie}</p></div>
+      <div><p className="page-eyebrow">Fabricación · Plataforma</p><h1 className="page-title">Orden de Fabricación #{order.folio_digital}</h1><p className="page-subtitle">{order.documento_corto_id ? `Hoja ${order.hoja?.folio_fisico ?? order.folio_fisico} · ${order.cliente?.nombre ?? order.cliente_nombre ?? "Sin cliente asociado"} · ${order.camion?.numero_serie ?? order.numero_serie}` : "Hoja de Ingreso pendiente de vincular"}</p></div>
       <div className="fabrication-detail-actions">
         <span className={"status-pill fabrication-status " + (order.cancelada || order.cancelado_en ? "is-canceled" : order.estado === "finalizado" ? "is-done" : "is-progress")}><i className="status-dot" />{statusLabel(order)}</span>
         <button className="button-secondary" disabled={!canPrint || !order.ultima_version || saving} onClick={() => void printOrder()} type="button">Imprimir versión vigente</button>
@@ -431,16 +478,30 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
     {error && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><div><strong>No se pudo completar la operación</strong><p>{error}</p>{conflict && <button className="button-secondary" onClick={() => { if (window.confirm("Se reemplazará la captura local por el borrador guardado en el servidor. ¿Continuar?")) { setConflict(false); setRefresh((value) => value + 1); } }} type="button">Descartar captura local y cargar la revisión del servidor</button>}</div></div>}
 
     <section className="fabrication-master-grid" aria-label="Datos vinculados">
-      <article className="panel fabrication-master-card"><p className="page-eyebrow">Hoja de Ingreso vinculada</p><Link className="fabrication-master-link" href={"/hojas-de-trabajo/" + order.documento_corto_id}>{order.hoja?.folio_fisico ?? order.folio_fisico}</Link><dl><div><dt>Estado de la Hoja</dt><dd>{order.estado_hoja === "en_construccion" ? "En construcción" : order.estado_hoja === "finalizado" ? "Finalizada" : order.estado_hoja}</dd></div><div><dt>Servicios</dt><dd>{(order.tipos_servicio ?? []).map((item) => item === "fabricacion_nueva" ? "Fabricación nueva" : item === "reparacion" ? "Reparación" : "Modificación").join(" · ") || "Sin clasificación"}</dd></div></dl></article>
-      <article className="panel fabrication-master-card"><p className="page-eyebrow">Cliente</p><strong>{order.cliente?.nombre ?? order.cliente_nombre}</strong><small>{order.cliente?.razon_social || "Datos tomados de la Hoja vinculada"}</small></article>
-      <article className="panel fabrication-master-card"><p className="page-eyebrow">Camión</p><strong>{order.camion?.numero_serie ?? order.numero_serie}</strong><small>{[order.camion?.tipo_camion ?? order.tipo_camion, order.camion?.marca ?? order.marca, order.camion?.modelo ?? order.modelo, order.camion?.anio ?? order.anio].filter(Boolean).join(" · ")}</small><small>Chasis: {order.camion?.chasis ?? order.chasis ?? "—"}</small></article>
+      <article className="panel fabrication-master-card"><p className="page-eyebrow">Hoja de Ingreso</p>{order.documento_corto_id ? <><Link className="fabrication-master-link" href={"/hojas-de-trabajo/" + order.documento_corto_id}>{order.hoja?.folio_fisico ?? order.folio_fisico}</Link><dl><div><dt>Estado de la Hoja</dt><dd>{order.estado_hoja === "en_construccion" ? "En construcción" : order.estado_hoja === "finalizado" ? "Finalizada" : order.estado_hoja}</dd></div><div><dt>Servicios</dt><dd>{(order.tipos_servicio ?? []).map((item) => item === "fabricacion_nueva" ? "Fabricación nueva" : item === "reparacion" ? "Reparación" : "Modificación").join(" · ") || "Sin clasificación"}</dd></div></dl></> : <strong>Pendiente de vincular</strong>}</article>
+      <article className="panel fabrication-master-card"><p className="page-eyebrow">Cliente</p><strong>{order.cliente?.nombre ?? order.cliente_nombre ?? (order.documento_corto_id ? "Sin cliente asociado" : "Pendiente de vincular la Hoja")}</strong><small>{order.cliente?.razon_social || (order.documento_corto_id ? "Dato asociado al ingreso del camión" : "Se mostrará cuando se vincule la Hoja")}</small></article>
+      <article className="panel fabrication-master-card"><p className="page-eyebrow">Camión</p><strong>{order.camion?.numero_serie ?? order.numero_serie ?? (order.documento_corto_id ? "Serie no disponible" : "Pendiente de identificar")}</strong><small>{[order.camion?.tipo_camion ?? order.tipo_camion, order.camion?.marca ?? order.marca, order.camion?.modelo ?? order.modelo, order.camion?.anio ?? order.anio].filter(Boolean).join(" · ") || (order.documento_corto_id ? "Datos del camión no disponibles" : "Se mostrará cuando se vincule la Hoja")}</small><small>Chasis: {order.camion?.chasis ?? order.chasis ?? "—"}</small></article>
     </section>
+
+    {!order.documento_corto_id && !closed && <>
+      <div className="fabrication-link-requirement" role="note"><Icon name="info" size={17} /><div><strong>La Hoja de Ingreso sigue pendiente</strong><p>Puedes continuar guardando el borrador. Para confirmar una versión, cargar archivos o finalizar la fabricación, primero vincula la Hoja del camión.</p></div></div>
+      <section className="panel fabrication-editor-panel fabrication-link-panel">
+        <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Paso siguiente</p><h2>Vincular Hoja de Ingreso</h2><p>Selecciona una Hoja abierta con Fabricación nueva que no tenga otra Orden.</p></div></div>
+        <div className="fabrication-link-controls">
+          <label className="search-field"><Icon name="search" size={16} /><input aria-label="Buscar Hojas disponibles para vincular" onChange={(event) => { setEligibleSearchInput(event.currentTarget.value); setEligibleSheets([]); setEligibleTotal(0); setSelectedSheet(""); }} placeholder="Buscar folio, cliente o serie" type="search" value={eligibleSearchInput} /></label>
+          <label className="fabrication-link-select"><span>Hoja disponible</span><select disabled={!canEdit || saving || eligibleLoading || Boolean(eligibleError)} onChange={(event) => setSelectedSheet(event.currentTarget.value)} value={selectedSheet}><option value="">{eligibleLoading ? "Buscando Hojas…" : "Selecciona una Hoja"}</option>{eligibleSheets.map((sheet) => <option key={sheet.documento_corto_id} value={sheet.documento_corto_id}>{sheet.folio_fisico} · {sheet.numero_serie}</option>)}</select></label>
+          <div className="fabrication-eligible-controls"><span>{eligibleTotal} {eligibleTotal === 1 ? "Hoja disponible" : "Hojas disponibles"}</span><div><button className="button-secondary" disabled={eligibleLoading || eligibleTotal === 0 || eligiblePage === 0} onClick={() => setEligiblePage((value) => value - 1)} type="button">Anterior</button><span>{eligibleTotal ? `${eligiblePage + 1} / ${Math.ceil(eligibleTotal / eligibleSheetsPageSize)}` : "0 / 0"}</span><button className="button-secondary" disabled={eligibleLoading || eligibleTotal === 0 || (eligiblePage + 1) * eligibleSheetsPageSize >= eligibleTotal} onClick={() => setEligiblePage((value) => value + 1)} type="button">Siguiente</button><button className="button-secondary" disabled={eligibleLoading} onClick={() => setEligibleRefresh((value) => value + 1)} type="button">Actualizar</button></div></div>
+          <div className="fabrication-link-actions">{eligibleError && <p role="alert">{eligibleError}</p>}{linkError && <p role="alert">{linkError}</p>}{dirty && <small>Guarda primero los cambios del borrador para conservarlos al vincular.</small>}<button className="button-primary" disabled={!canEdit || saving || eligibleLoading || Boolean(eligibleError) || !selectedSheet || dirty} onClick={() => void linkSheet()} type="button">{saving ? "Vinculando…" : "Vincular Hoja"}</button></div>
+        </div>
+      </section>
+    </>}
 
     <AuthorizedWorkPanel order={order} />
 
     {(order.cancelado_en || closed) && <div className="fabrication-message"><Icon name="info" size={18} /><div><strong>Especificaciones confirmadas</strong><p>El borrador está bloqueado por el estado actual de la Orden. Las versiones históricas siguen disponibles abajo.</p></div></div>}
-    {!closed && <section className="panel fabrication-editor-panel">
-      <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Especificación técnica</p><h2>Borrador de plataforma</h2><p>Las dimensiones son necesarias para confirmar. El resto de componentes es opcional.</p></div><div className="fabrication-draft-indicator"><span className={"draft-dot" + (dirty ? " is-dirty" : "")} />{dirty ? "Cambios sin guardar" : "Borrador guardado"} · revisión {order.revision_borrador}</div></div>
+    {!closed && <section className="panel fabrication-editor-panel fabrication-specification-editor">
+      <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Instrucciones para fabricar</p><h2>Detalles de la plataforma</h2><p>Las dimensiones son necesarias para confirmar. Los componentes y las observaciones son opcionales.</p></div><div className="fabrication-draft-indicator"><span className={"draft-dot" + (dirty ? " is-dirty" : "")} />{dirty ? "Cambios sin guardar" : "Borrador guardado"}</div></div>
+      {quotedSpecWarning && <div className="fabrication-message" role="status"><Icon name="info" size={18} /><div><strong>Revisa las especificaciones cotizadas</strong><p>{quotedSpecWarning}</p></div></div>}
       <div className="fabrication-spec-grid">
         <section className="fabrication-form-section fabrication-dimensions">
           <div className="fabrication-section-title"><h3>Dimensiones exteriores</h3><span>Obligatorias al confirmar</span></div>
@@ -463,7 +524,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
       <div className="fabrication-editor-footer">
         {!canEdit && <span className="fabrication-permission-note">Tu perfil no tiene permiso para editar borradores.</span>}
         <button className="button-secondary" disabled={!canEdit || !dirty || saving || Object.keys(formErrors).length > 0} onClick={() => void saveDraft()} type="button">{saving ? "Guardando…" : "Guardar borrador"}</button>
-        <button className="button-primary" disabled={!canConfirm || saving || !complete || closed} onClick={() => void confirmVersion()} type="button">{saving ? "Procesando…" : "Guardar y confirmar versión"}</button>
+        <div className="fabrication-confirm-action"><button className="button-primary" disabled={!canConfirm || saving || !complete || closed || !order.documento_corto_id} onClick={() => void confirmVersion()} title={!order.documento_corto_id ? "Vincula una Hoja de Ingreso antes de confirmar esta versión." : !complete ? "Completa el tipo de carrocería y las dimensiones exteriores." : undefined} type="button">{saving ? "Procesando…" : "Guardar y confirmar versión"}</button>{!order.documento_corto_id && <small>Vincula primero una Hoja de Ingreso para confirmar.</small>}</div>
         {versionFileIds.length > 0 && <span className="fabrication-permission-note">{versionFileIds.length} archivo(s) quedarán vinculados a esta versión.</span>}
       </div>
       {!complete && <p className="fabrication-validation-hint">Para confirmar: selecciona tipo Plataforma y captura largo, ancho y alto con valores mayores que cero. Ningún componente opcional es obligatorio.</p>}
@@ -473,11 +534,11 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
       <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Archivos privados</p><h2>Fotografías y documentos técnicos</h2><p>Adjuntos propios de fabricación; no pertenecen a las evidencias de recepción.</p></div></div>
       {fileNotice && <div className="callout success-callout" role="status"><Icon name="check" size={16} /><span>{fileNotice}</span></div>}
       {fileError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{fileError}</p></div>}
-      {!closed && <div className="fabrication-upload-row">
+      {!closed && canEdit && order.documento_corto_id && <div className="fabrication-upload-row">
         <div className="fabrication-upload-file">
           <span id="fabrication-file-picker-label">Agregar archivo</span>
-          <input accept="image/jpeg,image/png,image/webp,application/pdf" aria-hidden="true" className="visually-hidden" disabled={!canEdit || fileBusy} onChange={(event) => selectEvidenceFile(event.currentTarget.files?.[0] ?? null)} ref={fileInputRef} tabIndex={-1} type="file" />
-          <button aria-describedby="fabrication-file-picker-help" aria-label={file ? `Archivo seleccionado: ${file.name}. Activar para reemplazar.` : "Seleccionar o soltar un archivo"} className={`fabrication-dropzone${fileDragActive ? " is-drag-active" : ""}${file ? " has-file" : ""}`} disabled={!canEdit || fileBusy} onClick={() => fileInputRef.current?.click()} onDragEnter={(event) => { event.preventDefault(); if (canEdit && !fileBusy) setFileDragActive(true); }} onDragLeave={(event) => { event.preventDefault(); setFileDragActive(false); }} onDragOver={(event) => { event.preventDefault(); if (canEdit && !fileBusy) setFileDragActive(true); }} onDrop={(event) => { event.preventDefault(); selectEvidenceFile(event.dataTransfer.files?.[0] ?? null); }} type="button">
+          <input accept="image/jpeg,image/png,image/webp,application/pdf" aria-hidden="true" className="visually-hidden" disabled={!canEdit || fileBusy || !order.documento_corto_id} onChange={(event) => selectEvidenceFile(event.currentTarget.files?.[0] ?? null)} ref={fileInputRef} tabIndex={-1} type="file" />
+          <button aria-describedby="fabrication-file-picker-help" aria-label={file ? `Archivo seleccionado: ${file.name}. Activar para reemplazar.` : "Seleccionar o soltar un archivo"} className={`fabrication-dropzone${fileDragActive ? " is-drag-active" : ""}${file ? " has-file" : ""}`} disabled={!canEdit || fileBusy || !order.documento_corto_id} onClick={() => fileInputRef.current?.click()} onDragEnter={(event) => { event.preventDefault(); if (canEdit && !fileBusy && order.documento_corto_id) setFileDragActive(true); }} onDragLeave={(event) => { event.preventDefault(); setFileDragActive(false); }} onDragOver={(event) => { event.preventDefault(); if (canEdit && !fileBusy && order.documento_corto_id) setFileDragActive(true); }} onDrop={(event) => { event.preventDefault(); if (order.documento_corto_id) selectEvidenceFile(event.dataTransfer.files?.[0] ?? null); }} type="button">
             <span className="fabrication-dropzone-icon"><Icon name="arrow-down" size={19} /></span>
             <span className="fabrication-dropzone-copy">{file ? <><strong>{file.name}</strong><small>{formatBytes(file.size)} · Haz clic o suelta otro archivo para reemplazarlo</small></> : <strong>Arrastra un archivo aquí o haz clic para seleccionarlo</strong>}</span>
           </button>
@@ -485,11 +546,11 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
           {file && <div className="fabrication-selected-file-actions"><button className="button-secondary row-edit-button" disabled={fileBusy} onClick={() => { selectEvidenceFile(null); if (fileInputRef.current) fileInputRef.current.value = ""; }} type="button">Quitar archivo</button></div>}
           {selectedFileError && <small className="field-error" role="alert">{selectedFileError}</small>}
         </div>
-        <label className="fabrication-filter"><span>Clasificación</span><select disabled={!canEdit || fileBusy} onChange={(event) => setFileCategory(event.currentTarget.value as FabricationEvidence["categoria"])} value={fileCategory}><option value="fotografia">Fotografía</option><option value="plano">Plano</option><option value="documento_tecnico">Documento técnico</option></select></label>
-        <button className="button-primary" disabled={!canStartFileUpload} onClick={() => void uploadSelected()} title={!canEdit ? "Tu perfil no tiene permiso para cargar archivos." : !file ? "Selecciona un archivo primero." : selectedFileError ?? undefined} type="button">{fileBusy ? "Procesando archivo…" : "Cargar archivo privado"}</button>
+        <label className="fabrication-filter"><span>Clasificación</span><select disabled={!canEdit || fileBusy || !order.documento_corto_id} onChange={(event) => setFileCategory(event.currentTarget.value as FabricationEvidence["categoria"])} value={fileCategory}><option value="fotografia">Fotografía</option><option value="plano">Plano</option><option value="documento_tecnico">Documento técnico</option></select></label>
+        <button className="button-primary" disabled={!canStartFileUpload} onClick={() => void uploadSelected()} title={!order.documento_corto_id ? "Vincula una Hoja de Ingreso antes de cargar archivos." : !canEdit ? "Tu perfil no tiene permiso para cargar archivos." : !file ? "Selecciona un archivo primero." : selectedFileError ?? undefined} type="button">{fileBusy ? "Procesando archivo…" : "Cargar archivo"}</button>
         {pendingUpload && <button className="button-secondary" disabled={fileBusy} onClick={() => void retryUploadConfirmation()} type="button">Reintentar solo confirmación</button>}
       </div>}
-      {!canEdit && !closed && <p className="fabrication-permission-note">Tu perfil no tiene permiso para cargar o dar de baja archivos.</p>}
+      {!closed && (!order.documento_corto_id || !canEdit) && <p className="fabrication-file-blocker">{!order.documento_corto_id ? "La carga estará disponible al vincular la Hoja de Ingreso." : "Tu perfil no tiene permiso para administrar archivos."}</p>}
       {closed && <p className="fabrication-permission-note">La Orden o la Hoja vinculada está finalizada o cancelada; no se admiten nuevas cargas.</p>}
       <div className="fabrication-evidence-list">{evidence.filter((row) => !row.eliminada_en).length === 0 ? <p className="fabrication-empty-inline">No hay archivos activos en esta Orden.</p> : evidence.filter((row) => !row.eliminada_en).map((row) => <article className="fabrication-file-row" key={row.id}>
         {canConfirm && !closed && !row.eliminada_en && <label className="fabrication-file-version-select"><input checked={versionFileIds.includes(row.id)} disabled={saving} onChange={(event) => { const checked = event.currentTarget.checked; setVersionFileIds((current) => updateSelectedId(current, row.id, checked)); }} type="checkbox" /><span>Incluir en versión</span></label>}
@@ -499,8 +560,8 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
     </section>
 
     <section className="panel fabrication-history-panel">
-      <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Historial inmutable</p><h2>Versiones confirmadas</h2><p>Guardar borradores no crea una versión. La primera confirmación válida es V1.</p></div><span className="status-pill">{versions.length} {versions.length === 1 ? "versión" : "versiones"}</span></div>
-      {!versions.length ? <p className="fabrication-empty-inline">Aún no se ha confirmado una versión.</p> : <ol className="fabrication-version-list">{versions.map((version) => {
+      <div className="fabrication-panel-heading"><div><p className="page-eyebrow">Historial de instrucciones</p><h2>Versiones confirmadas</h2><p>Los borradores no cambian este historial. La primera confirmación crea la V1.</p></div><span className="status-pill">{versions.length} {versions.length === 1 ? "versión" : "versiones"}</span></div>
+      {!versions.length ? <p className="fabrication-empty-inline fabrication-history-empty">Aún no se ha confirmado una versión.</p> : <ol className="fabrication-version-list">{versions.map((version) => {
         const diff = versionDiffs.find((item) => item.currentVersion === version.numero_version);
         const diffOpen = versionDiffOpen === version.numero_version;
         const specsOpen = versionOpen === version.id;
@@ -530,7 +591,7 @@ export function FabricationOrderDetail({ orderId }: { orderId: string }) {
     </section>
 
     <div className="fabrication-lifecycle-actions">
-      {order.estado === "en_construccion" && !order.cancelado_en && <button className="button-primary" disabled={!canFinalize || !order.ultima_version || saving} onClick={() => void finalizeOrder()} title={!order.ultima_version ? "Confirma una versión antes de terminar fabricación" : undefined} type="button">Finalizar fabricación</button>}
+      {order.estado === "en_construccion" && !order.cancelado_en && <div className="fabrication-action-stack"><button className="button-primary" disabled={!canFinalize || !order.ultima_version || saving || !order.documento_corto_id} onClick={() => void finalizeOrder()} title={!order.documento_corto_id ? "Vincula una Hoja de Ingreso antes de finalizar" : !order.ultima_version ? "Confirma una versión antes de terminar fabricación" : undefined} type="button">Finalizar fabricación</button>{!order.documento_corto_id && <small>No se puede finalizar porque la Hoja de Ingreso aún está pendiente.</small>}</div>}
       {order.estado === "en_construccion" && !order.cancelado_en && !cancelOpen && <button className="button-secondary" disabled={!canCancel || saving} onClick={() => setCancelOpen(true)} type="button">Cancelar Orden</button>}
       {cancelOpen && <div className="fabrication-cancel-form"><label className="fabrication-field"><span>Motivo de cancelación <b>Obligatorio</b></span><textarea maxLength={1000} onChange={(event) => setCancelReason(event.currentTarget.value)} rows={3} value={cancelReason} /></label><button className="button-secondary" disabled={saving} onClick={() => { setCancelOpen(false); setCancelReason(""); }} type="button">Volver</button><button className="button-primary" disabled={saving || !cancelReason.trim() || !canCancel} onClick={() => void cancelOrder()} type="button">{saving ? "Procesando…" : "Confirmar cancelación"}</button></div>}
       {!canFinalize && !closed && <span className="fabrication-permission-note">Sin permiso para finalizar fabricación.</span>}

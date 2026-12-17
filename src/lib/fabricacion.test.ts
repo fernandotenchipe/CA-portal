@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import {
   MAX_FABRICATION_EVIDENCE_BYTES, PLATFORM_COMPONENTS, buildFabricationPrintDocument, canUploadFabricationEvidence, canUseFabrication, completePlatformSpecifications, confirmFabrication, createFabricationOrder,
-  fabricationErrorMessage, getFabricationList, getFabricationVersions, getSheetServiceTypes, isFabricationVersion, logFabricationPrint,
-  sameFabricationDraft, saveFabricationDraft, updateSelectedId, updateServiceTypes, validateFabricationEvidenceFile, validatePlatformDraft, validateServiceSelection,
+  fabricationErrorMessage, getFabricationList, getFabricationVersions, getSheetServiceTypes, isFabricationVersion, isFabricationWriteOutcomeUncertain, logFabricationPrint,
+  prepareFabricationSpecPrefill, sameFabricationDraft, saveFabricationDraft, updateSelectedId, updateServiceTypes, validateFabricationEvidenceFile, validatePlatformDraft, validateServiceSelection,
   type FabricationVersion,
 } from "./fabricacion.ts";
 import { ApiError } from "./api.ts";
@@ -19,6 +19,12 @@ function confirmedVersion(numero_version: number, especificaciones: FabricationV
 }
 
 describe("contrato de interfaz de fabricación", () => {
+  it("distingue rechazos confirmados de resultados de escritura inciertos", () => {
+    assert.equal(isFabricationWriteOutcomeUncertain(new ApiError("offline", 0)), true);
+    assert.equal(isFabricationWriteOutcomeUncertain(new ApiError("server error", 503)), true);
+    assert.equal(isFabricationWriteOutcomeUncertain(new ApiError("conflict", 409)), false);
+    assert.equal(isFabricationWriteOutcomeUncertain(new ApiError("invalid", 422)), false);
+  });
   it("usa exclusivamente los componentes definidos para plataformas", () => {
     assert.equal(PLATFORM_COMPONENTS.length, 33);
     assert.deepEqual([...new Set(PLATFORM_COMPONENTS.map((component) => component.group))], ["Piso", "Redilas", "Tipo de puertas", "Protectores frontales", "Luces", "Defensa", "Accesorios"]);
@@ -35,6 +41,21 @@ describe("contrato de interfaz de fabricación", () => {
     assert.equal(sameFabricationDraft({ tipo_carroceria: "plataforma", observaciones: null, especificaciones_especiales: null }, {}), true);
     assert.equal(sameFabricationDraft({ dimensiones: { largo_pies: 20 } }, {}), false);
     assert.equal(sameFabricationDraft({ componentes: { banderolas: "incluido", sirena_reversa: "no_aplica" } }, { componentes: { sirena_reversa: "no_aplica", banderolas: "incluido" } }), true);
+  });
+
+  it("precarga configuración cotizada solo cuando es Plataforma y conserva valores ya capturados", () => {
+    const quote = [{ folio_cotizacion: "COT-1", numero_revision: 1, descripcion_cotizada: "Plataforma · 20.00 × 8.50 pies · altura 2.200 m", tipo_carroceria_codigo: "PLATAFORMA", tipo_carroceria: "Plataforma", largo_pies: "20", ancho_pies: "8.5", alto_metros: "2.2" }];
+    assert.deepEqual(prepareFabricationSpecPrefill({}, undefined), { specifications: {}, warning: "" });
+    const result = prepareFabricationSpecPrefill({ dimensiones: { largo_pies: 22 } }, quote);
+    assert.deepEqual(result.specifications, { tipo_carroceria: "plataforma", dimensiones: { largo_pies: 22, ancho_pies: 8.5, alto_metros: 2.2 } });
+    assert.match(result.warning, /dimensiones distintas/u);
+    const unsupported = prepareFabricationSpecPrefill({}, [{ ...quote[0], descripcion_cotizada: "Caja seca · 20.00 × 8.50 pies · altura 2.200 m", tipo_carroceria_codigo: "CAJA_SECA", tipo_carroceria: "Caja seca" }]);
+    assert.deepEqual(unsupported.specifications, {});
+    assert.match(unsupported.warning, /solo admite Plataforma/u);
+    assert.match(unsupported.warning, /COT-1/u);
+    const conflict = prepareFabricationSpecPrefill({}, [quote[0], { ...quote[0], folio_cotizacion: "COT-2", largo_pies: "24" }]);
+    assert.deepEqual(conflict.specifications, {});
+    assert.match(conflict.warning, /varias carrocerías/u);
   });
 
   it("arma el documento solo con el snapshot confirmado y omite componentes pendientes", () => {
@@ -247,10 +268,10 @@ describe("contrato de interfaz de fabricación", () => {
       assert.deepEqual(values, ["fabricacion_nueva"]);
       assert.equal(requests[0].url, "/backend-api/documentos-cortos/sheet%2Fid/servicios");
       assert.equal(requests[0].authorization, "Bearer opaque-session");
-      const page = await getFabricationList({ accessToken: "opaque-session", q: "ABC", estado: "en_construccion", limit: 25, offset: 50 });
+      const page = await getFabricationList({ accessToken: "opaque-session", q: "ABC", estado: "en_construccion", vinculacion: "pendiente", limit: 25, offset: 50 });
       assert.deepEqual(page.data, []);
       assert.equal(page.total, 0);
-      assert.equal(requests[1].url, "/backend-api/ordenes-fabricacion?limit=25&offset=50&q=ABC&estado=en_construccion");
+      assert.equal(requests[1].url, "/backend-api/ordenes-fabricacion?limit=25&offset=50&q=ABC&estado=en_construccion&vinculacion=pendiente");
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -307,7 +328,9 @@ describe("contrato de interfaz de fabricación", () => {
     const css = await readFile("src/app/globals.css", "utf8");
     const detail = await readFile("src/app/(portal)/hojas-de-trabajo/[id]/hoja-detail.tsx", "utf8");
     const list = await readFile("src/app/(portal)/fabricacion/fabrication-list.tsx", "utf8");
+    const newOrder = await readFile("src/app/(portal)/fabricacion/nueva/new-order.tsx", "utf8");
     const fabricationDetail = await readFile("src/app/(portal)/fabricacion/[id]/order-detail.tsx", "utf8");
+    const authorizedWork = await readFile("src/components/cotizaciones-flexibles.tsx", "utf8");
     assert.match(css, /\.fabrication-master-grid\s*\{[^}]*grid-template-columns/);
     assert.match(css, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.fabrication-master-grid/);
     assert.match(css, /\.fabrication-version-change\.is-added/);
@@ -315,6 +338,11 @@ describe("contrato de interfaz de fabricación", () => {
     assert.match(css, /\.fabrication-version-change\.is-modified/);
     assert.match(detail, /Ver orden de fabricación/);
     assert.match(list, /No se encontraron órdenes/);
+    assert.match(list, /vinculacion: linkStatus \|\| undefined/);
+    assert.match(css, /\.fabrication-create-modes\s*\{/);
+    assert.match(css, /\.fabrication-link-controls\s*\{/);
+    assert.match(fabricationDetail, /La Hoja de Ingreso sigue pendiente/);
+    assert.match(fabricationDetail, /Vincula una Hoja de Ingreso antes de cargar archivos/);
     assert.match(fabricationDetail, /Comparar con V\$\{diff\.previousVersion\}/);
     assert.match(fabricationDetail, /Esta es la primera versión confirmada/);
     assert.match(fabricationDetail, /version\.creada_por_nombre\?\.trim\(\) \|\| "Usuario responsable no disponible"/);
@@ -328,6 +356,18 @@ describe("contrato de interfaz de fabricación", () => {
     assert.match(fabricationDetail, /"Tipo de puertas", "Puertas"/);
     assert.match(fabricationDetail, /groupNames\.get\(group\) \?\? group/);
     assert.match(fabricationDetail, /Archivos vinculados/);
+    assert.match(css, /\.fabrication-create-independent\s*\{[^}]*align-self:\s*start/);
+    assert.match(css, /\.fabrication-create-from-sheet \.empty-state\s*\{[^}]*padding:/);
+    assert.match(fabricationDetail, /Pendiente de vincular la Hoja/);
+    assert.match(fabricationDetail, /Pendiente de identificar/);
+    assert.match(fabricationDetail, /Vincula primero una Hoja de Ingreso para confirmar/);
+    assert.match(fabricationDetail, /No se puede finalizar porque la Hoja de Ingreso aún está pendiente/);
+    assert.match(fabricationDetail, /fabrication-history-empty/);
+    assert.match(fabricationDetail, /!closed && canEdit && order\.documento_corto_id && <div className="fabrication-upload-row"/);
+    assert.match(authorizedWork, /Alcance confirmado/);
+    assert.doesNotMatch(authorizedWork, /Snapshot operativo confirmado/);
+    assert.match(fabricationDetail, /eligibleTotal === 0 \|\| eligiblePage === 0/);
+    assert.match(newOrder, /totalPages === 0 \|\| page === 0/);
   });
 
   it("guarda clasificación antes de crear la Orden y permite reintentar solo la creación", async () => {
@@ -353,12 +393,12 @@ describe("contrato de interfaz de fabricación", () => {
     const css = await readFile("src/app/globals.css", "utf8");
     const detail = await readFile("src/app/(portal)/fabricacion/[id]/order-detail.tsx", "utf8");
     assert.match(detail, /className=\{`fabrication-dropzone/);
-    assert.match(detail, /onDrop=\{\(event\) => \{ event\.preventDefault\(\); selectEvidenceFile\(event\.dataTransfer\.files\?\.\[0\] \?\? null\); \}\}/);
+    assert.match(detail, /onDrop=\{\(event\) => \{ event\.preventDefault\(\); if \(order\.documento_corto_id\) selectEvidenceFile\(event\.dataTransfer\.files\?\.\[0\] \?\? null\); \}\}/);
     assert.match(detail, /aria-label=\{file \? `Archivo seleccionado:/);
     assert.match(detail, /Quitar archivo/);
     assert.match(detail, /accept="image\/jpeg,image\/png,image\/webp,application\/pdf"/);
     assert.match(detail, /Máximo 20 MiB/);
-    assert.match(detail, /Cargar archivo privado/);
+    assert.match(detail, /Cargar archivo/);
     assert.match(detail, /Descargar/);
     assert.match(detail, /Dar de baja/);
     assert.match(detail, /Incluir en versión/);
@@ -367,5 +407,25 @@ describe("contrato de interfaz de fabricación", () => {
     assert.match(detail, /fileInputRef\.current\.value = ""/);
     assert.match(css, /\.fabrication-dropzone:focus-visible/);
     assert.match(css, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.fabrication-evidence-list\s*\{\s*grid-template-columns:\s*1fr/);
+  });
+
+  it("busca y pagina Hojas elegibles y limpia candidatos al iniciar una consulta", async () => {
+    const creation = await readFile("src/app/(portal)/fabricacion/nueva/new-order.tsx", "utf8");
+    const detail = await readFile("src/app/(portal)/fabricacion/[id]/order-detail.tsx", "utf8");
+    assert.match(creation, /setLoading\(true\); setEligibleError\(""\); setResult\(null\)/);
+    assert.match(creation, /setResult\(null\);\s*setEligibleError/);
+    assert.match(detail, /getEligibleSheets\(\{ accessToken, q: eligibleQuery, limit: eligibleSheetsPageSize, offset: eligiblePage \* eligibleSheetsPageSize/);
+    assert.match(detail, /Buscar Hojas disponibles para vincular/);
+    assert.match(detail, /eligibleTotal/);
+    assert.match(detail, /eligiblePage \+ 1\) \* eligibleSheetsPageSize >= eligibleTotal/);
+    assert.match(detail, /setEligibleSheets\(\[\]\)/);
+  });
+
+  it("mantiene el mismo identificador para reintentos inciertos y distingue el resultado del rechazo", async () => {
+    const creation = await readFile("src/app/(portal)/fabricacion/nueva/new-order.tsx", "utf8");
+    assert.match(creation, /independentRequest\.current \?\? window\.sessionStorage\.getItem\("fabricacion_solicitud_independiente"\)/);
+    assert.match(creation, /isFabricationWriteOutcomeUncertain\(cause\)/);
+    assert.match(creation, /No se pudo confirmar si la Orden fue creada/);
+    assert.match(creation, /La creación fue rechazada/);
   });
 });

@@ -12,6 +12,8 @@ export class FabricacionModule {
   getServiceTypes(documentId: string) { return this.repository.getServiceTypes(documentId); }
   replaceServiceTypes(documentId: string, types: ServiceType[], actor: AuthenticatedUser) { return this.repository.replaceServiceTypes(documentId, types, actor); }
   createFromDocument(documentId: string, actor: AuthenticatedUser) { return this.repository.createFromDocument(documentId, actor); }
+  createIndependent(requestId: string, actor: AuthenticatedUser) { return this.repository.createIndependent(requestId, actor); }
+  linkDocument(orderId: string, documentId: string, revision: number, actor: AuthenticatedUser) { return this.repository.linkDocument(orderId, documentId, revision, actor); }
   saveDraft(orderId: string, revision: number, specifications: Record<string, unknown>, actor: AuthenticatedUser) { return this.repository.saveDraft(orderId, revision, specifications, actor); }
   confirm(orderId: string, revision: number, fileIds: string[], actor: AuthenticatedUser) { return this.repository.confirm(orderId, revision, fileIds, actor); }
   listVersions(orderId: string) { return this.repository.listVersions(orderId); }

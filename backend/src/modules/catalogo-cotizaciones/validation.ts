@@ -150,7 +150,7 @@ export function validateQuoteCreate(value: unknown) {
   if (!Number.isInteger(vigencia)) throw new HttpError(422, "vigencia_dias debe ser entero.", "invalid_field");
   const destinatario = input.destinatario_nombre === undefined || input.destinatario_nombre === null || input.destinatario_nombre === "" ? null : text(input.destinatario_nombre, "destinatario_nombre", 160);
   const modelo = optionalUuid("modelo_catalogo_id"), configuracion = optionalUuid("configuracion_id");
-  if ((modelo === null) !== (configuracion === null)) throw new HttpError(422, "modelo_catalogo_id y configuracion_id deben capturarse juntos.", "invalid_field");
+  if (modelo !== null && configuracion === null) throw new HttpError(422, "La configuración de carrocería es obligatoria cuando se selecciona un modelo.", "invalid_field");
   return {
     unidad_id: optionalUuid("unidad_id"), cliente_id: optionalUuid("cliente_id"),
     modelo_catalogo_id: modelo, configuracion_id: configuracion,

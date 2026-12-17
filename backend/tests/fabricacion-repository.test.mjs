@@ -20,6 +20,44 @@ function fakePool(handler) {
 }
 
 describe("FabricacionRepository actor transactions and RPC usage", () => {
+  it("applies the link filter to both count and paginated results", async () => {
+    const fake = fakePool((sql) => {
+      if (sql.startsWith("SELECT count(*)::text AS total")) return { rows: [{ total: "17" }] };
+      if (sql.startsWith("SELECT o.id,o.documento_corto_id")) return { rows: [{ id: orderId, documento_corto_id: null }] };
+      throw new Error(`Unexpected query in isolated mock: ${sql}`);
+    });
+    const result = await new FabricacionRepository(fake.pool).list({
+      q: null, estado: null, cancelada: null, vinculacion: "pendiente", limit: 20, offset: 40,
+    });
+    const countCall = fake.calls.find(([sql]) => sql.startsWith("SELECT count(*)::text AS total"));
+    const pageCall = fake.calls.find(([sql]) => sql.startsWith("SELECT o.id,o.documento_corto_id"));
+    assert.match(countCall[0], /o\.documento_corto_id IS NULL/u);
+    assert.match(pageCall[0], /o\.documento_corto_id IS NULL/u);
+    assert.deepEqual(countCall[1], []);
+    assert.deepEqual(pageCall[1], [20, 40]);
+    assert.equal(result.total, 17);
+    assert.equal(result.offset, 40);
+  });
+
+  it("returns accepted quoted body geometry without prices or customer data", async () => {
+    const quoted = { folio_cotizacion: "COT-000085", numero_revision: 1, descripcion_cotizada: "Caja seca · 20.00 × 8.50 pies · altura 2.200 m", tipo_carroceria_codigo: "CAJA_SECA", tipo_carroceria: "Caja seca", largo_pies: "20.00", ancho_pies: "8.50", alto_metros: "2.200" };
+    const fake = fakePool((sql) => {
+      if (sql.startsWith("SELECT o.id,o.documento_corto_id")) return { rows: [{ id: orderId, documento_corto_id: sheetId, especificaciones_borrador: {} }] };
+      if (sql.startsWith("SELECT tipo_servicio FROM public.documentos_cortos_tipos_servicio")) return { rows: [] };
+      if (sql.startsWith("SELECT id,categoria,nombre_archivo")) return { rows: [] };
+      if (sql.startsWith("SELECT id,numero_version")) return { rows: [] };
+      if (sql.startsWith("SELECT 'COT-'||lpad(q.folio::text")) return { rows: [quoted] };
+      throw new Error(`Unexpected query in isolated mock: ${sql}`);
+    });
+    const result = await new FabricacionRepository(fake.pool).getById(orderId);
+    assert.deepEqual(result.especificaciones_cotizadas, [quoted]);
+    const sourceQuery = fake.calls.find(([query]) => query.startsWith("SELECT 'COT-'||lpad(q.folio::text"))[0];
+    assert.match(sourceQuery, /r\.estado='ACEPTADA'/u);
+    assert.match(sourceQuery, /cc\.tipo='CARROCERIA'/u);
+    assert.match(sourceQuery, /catalogo_configuraciones/u);
+    assert.doesNotMatch(sourceQuery, /total_bruto|precio|cliente_nombre|telefono|correo/u);
+  });
+
   it("creates one linked order under the Hoja lock without creating an empty V1", async () => {
     const fake = fakePool((sql) => {
       if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" || sql.startsWith("SELECT set_config")) return { rows: [] };
@@ -31,6 +69,7 @@ describe("FabricacionRepository actor transactions and RPC usage", () => {
       if (sql.startsWith("SELECT tipo_servicio FROM public.documentos_cortos_tipos_servicio")) return { rows: [{ tipo_servicio: "fabricacion_nueva" }] };
       if (sql.startsWith("SELECT id,categoria,nombre_archivo")) return { rows: [] };
       if (sql.startsWith("SELECT id,numero_version")) return { rows: [] };
+      if (sql.startsWith("SELECT 'COT-'||lpad(q.folio::text")) return { rows: [] };
       throw new Error(`Unexpected query in isolated mock: ${sql}`);
     });
     const repo = new FabricacionRepository(fake.pool);

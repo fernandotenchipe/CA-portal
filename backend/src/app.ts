@@ -13,7 +13,7 @@ import { CatalogoCotizacionesModule } from "./modules/catalogo-cotizaciones/inde
 import type { AuthServiceContract, AuthenticatedUser } from "./types/auth.js";
 import type { ClienteModuleContract, DocumentoModuleContract, FabricacionModuleContract, FisicaModuleContract, TrabajoModuleContract, UnidadModuleContract } from "./types/business.js";
 import { normalizeNumeroSerie, parseDocumentoListQuery, parseListQuery, validateUuid } from "./validations/index.js";
-import { parseFabricationListQuery, validateCancellation, validateConfirm, validateCreateOrder, validateDraft, validateServiceTypes } from "./modules/fabricacion/validation.js";
+import { parseFabricationListQuery, validateCancellation, validateConfirm, validateCreateOrder, validateDraft, validateLinkOrder, validateServiceTypes } from "./modules/fabricacion/validation.js";
 import { parseQuoteListQuery } from "./modules/catalogo-cotizaciones/validation.js";
 
 const maxBodyBytes = 32 * 1024;
@@ -34,7 +34,7 @@ type BusinessRoute =
   | { resource: "documentos_cortos"; action: "list" | "get" | "create" | "update" | "finalize"; id?: string; permission: string }
   | { resource: "fisica"; action: "reception_get" | "reception_update" | "inventory_get" | "inventory_create" | "inventory_element_update" | "inventory_element_create" | "checklists" | "inventory_states" | "acceptances_get" | "acceptance_create" | "evidence_list" | "evidence_upload" | "evidence_confirm" | "evidence_download" | "evidence_delete"; id?: string; childId?: string; permission: string }
   | { resource: "trabajos"; action: "list" | "create" | "update" | "finalize"; id?: string; documentId?: string; permission: string }
-  | { resource: "fabricacion"; action: "list" | "eligible" | "create" | "get" | "draft" | "confirm" | "versions" | "finalize" | "cancel" | "evidence_list" | "evidence_upload" | "evidence_confirm" | "evidence_download" | "evidence_delete" | "print"; id?: string; childId?: string; permission: string }
+  | { resource: "fabricacion"; action: "list" | "eligible" | "create" | "get" | "draft" | "link_sheet" | "confirm" | "versions" | "finalize" | "cancel" | "evidence_list" | "evidence_upload" | "evidence_confirm" | "evidence_download" | "evidence_delete" | "print"; id?: string; childId?: string; permission: string }
   | { resource: "documento_servicios"; action: "get" | "replace"; id: string; permission: string };
 
 type CommercialRoute =
@@ -132,6 +132,7 @@ function resolveBusinessRoute(segments: string[], method: string): ResolvedBusin
     if (id && segments.length === 3 && verb === "GET") return { resource: "fabricacion", action: "get", id, permission: permissions.consultar };
     if (id && segments.length === 4) {
       if (nested === "borrador" && verb === "PATCH") return { resource: "fabricacion", action: "draft", id, permission: permissions.editar };
+      if (nested === "vincular-hoja" && verb === "POST") return { resource: "fabricacion", action: "link_sheet", id, permission: permissions.editar };
       if (nested === "confirmar" && verb === "POST") return { resource: "fabricacion", action: "confirm", id, permission: permissions.confirmar };
       if (nested === "versiones" && verb === "GET") return { resource: "fabricacion", action: "versions", id, permission: permissions.consultar };
       if (nested === "finalizar" && verb === "POST") return { resource: "fabricacion", action: "finalize", id, permission: permissions.finalizar };
@@ -366,10 +367,15 @@ async function dispatchBusinessRoute(
     }
     if (route.action === "create") {
       const input = validateCreateOrder(await readJsonBody(request));
-      sendJson(response, 201, { data: await fabricacion.createFromDocument(input.documento_corto_id, user) });
+      sendJson(response, 201, { data: input.documento_corto_id ? await fabricacion.createFromDocument(input.documento_corto_id, user) : await fabricacion.createIndependent(input.solicitud_id!, user) });
       return;
     }
     const orderId = validateUuid(route.id ?? "", "orden_fabricacion_id");
+    if (route.action === "link_sheet") {
+      const input = validateLinkOrder(await readJsonBody(request));
+      sendJson(response, 200, { data: await fabricacion.linkDocument(orderId, input.documento_corto_id, input.revision_borrador, user) });
+      return;
+    }
     if (route.action === "get") {
       const result = await fabricacion.getById(orderId);
       if (!result) throw new HttpError(404, "No existe la Orden de Fabricación indicada.", "fabrication_order_not_found");

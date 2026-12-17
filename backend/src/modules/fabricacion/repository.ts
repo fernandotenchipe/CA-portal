@@ -45,8 +45,10 @@ export class FabricacionRepository implements FabricacionModuleContract {
     }
     if (filters.estado) where.push(`o.estado=${bind(filters.estado)}`);
     if (filters.cancelada !== null) where.push(`(o.cancelado_en IS NOT NULL)=${bind(filters.cancelada)}`);
+    if (filters.vinculacion === "vinculada") where.push("o.documento_corto_id IS NOT NULL");
+    if (filters.vinculacion === "pendiente") where.push("o.documento_corto_id IS NULL");
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const from = `FROM public.ordenes_fabricacion o JOIN public.documentos_cortos d ON d.id=o.documento_corto_id JOIN public.unidades u ON u.id=d.unidad_id LEFT JOIN public.clientes c ON c.id=u.cliente_id`;
+    const from = `FROM public.ordenes_fabricacion o LEFT JOIN public.documentos_cortos d ON d.id=o.documento_corto_id LEFT JOIN public.unidades u ON u.id=d.unidad_id LEFT JOIN public.clientes c ON c.id=u.cliente_id`;
     const count = await this.pool().query<{ total: string }>(`SELECT count(*)::text AS total ${from} ${clause}`, values);
     const result = await this.pool().query<Record<string, unknown>>(
       `SELECT ${this.orderListColumns()} ${from} ${clause}
@@ -155,6 +157,33 @@ export class FabricacionRepository implements FabricacionModuleContract {
       const created = await this.getByIdOn(client, inserted.rows[0].id);
       if (!created) throw new Error("La Orden insertada no pudo consultarse dentro de su transacción.");
       return created;
+    }, this.pool());
+  }
+
+  async createIndependent(requestId: string, actor: AuthenticatedUser): Promise<Record<string, unknown>> {
+    return withActorTransaction(actor, async (client) => {
+      const existing = await client.query<{ id: string; creado_por: string; documento_corto_id: string | null }>(
+        "SELECT id,creado_por,documento_corto_id FROM public.ordenes_fabricacion WHERE id=$1::uuid", [requestId],
+      );
+      if (existing.rows[0]) {
+        if (existing.rows[0].creado_por !== actor.id || existing.rows[0].documento_corto_id !== null) throw new HttpError(409, "La solicitud de creación ya corresponde a otra Orden.", "creation_key_conflict");
+        const order = await this.getByIdOn(client, requestId);
+        if (!order) throw new Error("La Orden existente no pudo consultarse.");
+        return order;
+      }
+      await client.query("INSERT INTO public.ordenes_fabricacion(id,creado_por) VALUES($1::uuid,$2::uuid)", [requestId, actor.id]);
+      const order = await this.getByIdOn(client, requestId);
+      if (!order) throw new Error("La Orden insertada no pudo consultarse.");
+      return order;
+    }, this.pool());
+  }
+
+  async linkDocument(orderId: string, documentId: string, revision: number, actor: AuthenticatedUser): Promise<Record<string, unknown>> {
+    return withActorTransaction(actor, async (client) => {
+      await client.query("SELECT public.vincular_hoja_orden_fabricacion($1::uuid,$2::uuid,$3::bigint)", [orderId, documentId, revision]);
+      const order = await this.getByIdOn(client, orderId);
+      if (!order) throw new Error("La Orden vinculada no pudo consultarse.");
+      return order;
     }, this.pool());
   }
 
@@ -353,21 +382,34 @@ export class FabricacionRepository implements FabricacionModuleContract {
         AND public.snapshot_trabajos_autorizados_orden_fabricacion(o.id) IS DISTINCT FROM
           (SELECT v1.contexto_snapshot->'alcance_cotizado' FROM public.versiones_fabricacion v1
            WHERE v1.orden_fabricacion_id=o.id ORDER BY v1.numero_version DESC LIMIT 1)) AS alcance_pendiente_confirmar,
-      jsonb_build_object('id',d.id,'folio_fisico',d.folio_fisico,'fecha_documento',d.fecha_documento,'estado',d.estado_trabajo) AS hoja,
-      jsonb_build_object('id',c.id,'nombre',c.nombre,'razon_social',c.razon_social) AS cliente,
-      jsonb_build_object('id',u.id,'numero_serie',u.numero_serie,'tipo_camion',u.tipo_camion,'marca',u.marca,
-        'modelo',u.modelo,'anio',u.anio,'placas',u.placas,'color',u.color,'chasis',u.chasis) AS camion
-      FROM public.ordenes_fabricacion o JOIN public.documentos_cortos d ON d.id=o.documento_corto_id
-      JOIN public.unidades u ON u.id=d.unidad_id LEFT JOIN public.clientes c ON c.id=u.cliente_id WHERE o.id=$1::uuid`, [id]);
+      CASE WHEN d.id IS NULL THEN NULL ELSE jsonb_build_object('id',d.id,'folio_fisico',d.folio_fisico,'fecha_documento',d.fecha_documento,'estado',d.estado_trabajo) END AS hoja,
+      CASE WHEN c.id IS NULL THEN NULL ELSE jsonb_build_object('id',c.id,'nombre',c.nombre,'razon_social',c.razon_social) END AS cliente,
+      CASE WHEN u.id IS NULL THEN NULL ELSE jsonb_build_object('id',u.id,'numero_serie',u.numero_serie,'tipo_camion',u.tipo_camion,'marca',u.marca,
+        'modelo',u.modelo,'anio',u.anio,'placas',u.placas,'color',u.color,'chasis',u.chasis) END AS camion
+      FROM public.ordenes_fabricacion o LEFT JOIN public.documentos_cortos d ON d.id=o.documento_corto_id
+      LEFT JOIN public.unidades u ON u.id=d.unidad_id LEFT JOIN public.clientes c ON c.id=u.cliente_id WHERE o.id=$1::uuid`, [id]);
     if (!result.rows[0]) return null;
-    const [services, files, versions] = await Promise.all([
+    const [services, files, versions, quotedSpecifications] = await Promise.all([
       executor.query<{ tipo_servicio: string }>("SELECT tipo_servicio FROM public.documentos_cortos_tipos_servicio WHERE documento_corto_id=$1::uuid ORDER BY tipo_servicio", [result.rows[0].documento_corto_id]),
       executor.query<Record<string, unknown>>(`SELECT id,categoria,nombre_archivo,tipo_contenido,tamano_bytes,sha256,descripcion,subida_en,eliminada_en
         FROM public.ordenes_fabricacion_archivos WHERE orden_fabricacion_id=$1::uuid ORDER BY subida_en DESC,id`, [id]),
       executor.query<Record<string, unknown>>(`SELECT id,numero_version,revision_borrador,creada_en FROM public.versiones_fabricacion
         WHERE orden_fabricacion_id=$1::uuid ORDER BY numero_version DESC LIMIT 1`, [id]),
+      executor.query<Record<string, unknown>>(`SELECT 'COT-'||lpad(q.folio::text,6,'0') AS folio_cotizacion,r.numero_revision,
+          cc.descripcion_snapshot AS descripcion_cotizada,
+          body.codigo AS tipo_carroceria_codigo,body.nombre AS tipo_carroceria,
+          config.largo_exterior_pies AS largo_pies,config.ancho_exterior_pies AS ancho_pies,
+          config.altura_exterior_m AS alto_metros
+        FROM public.ordenes_fabricacion o
+        JOIN public.cotizacion_aceptaciones a ON a.documento_corto_id=o.documento_corto_id
+        JOIN public.cotizacion_revisiones r ON r.id=a.revision_id AND r.cotizacion_id=a.cotizacion_id AND r.estado='ACEPTADA'
+        JOIN public.cotizaciones q ON q.id=a.cotizacion_id
+        JOIN public.cotizacion_conceptos cc ON cc.revision_id=r.id AND cc.tipo='CARROCERIA'
+        JOIN public.catalogo_configuraciones config ON config.id=cc.configuracion_id
+        JOIN public.catalogo_tipos_carroceria body ON body.id=config.tipo_carroceria_id
+        WHERE o.id=$1::uuid ORDER BY a.aceptada_en,q.folio,r.numero_revision,cc.id`, [id]),
     ]);
-    return { ...result.rows[0], tipos_servicio: services.rows.map((row) => row.tipo_servicio), evidencias: files.rows, ultima_version_detalle: versions.rows[0] ?? null };
+    return { ...result.rows[0], tipos_servicio: services.rows.map((row) => row.tipo_servicio), evidencias: files.rows, ultima_version_detalle: versions.rows[0] ?? null, especificaciones_cotizadas: quotedSpecifications.rows };
   }
 
   private readUploadTicket(orderId: string, evidenceId: string, ticket: string, actor: AuthenticatedUser): TicketPayload {

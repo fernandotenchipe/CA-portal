@@ -56,6 +56,22 @@ test("flexible quote routes retain permission enforcement", async () => {
   });
 });
 
+test("quote detail documents remain protected by commercial consultation permission", async () => {
+  const revision = { id: sheetId, numero_revision: 1, estado: "EMITIDA", destinatario_nombre_snapshot: "Destinatario histórico", numero_serie_snapshot: null };
+  const detail = { id: quoteId, folio_formateado: "COT-000158", revision_id: sheetId, estado: "EMITIDA", revisiones: [revision], conceptos: [], aceptaciones: [] };
+  const permitted = createApp({ async authenticate() { return { status: "authenticated", user }; } }, { comercial: { async getQuote(id) { assert.equal(id, quoteId); return detail; } } });
+  await withApp(permitted, async (base) => {
+    const response = await request(`${base}/api/cotizaciones/${quoteId}`, "GET");
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).data.revisiones[0].destinatario_nombre_snapshot, "Destinatario histórico");
+  });
+  const denied = createApp({ async authenticate() { return { status: "authenticated", user: { ...user, permisos: [] } }; } }, { comercial: { async getQuote() { assert.fail("GET must be blocked without consultation permission"); } } });
+  await withApp(denied, async (base) => {
+    const response = await request(`${base}/api/cotizaciones/${quoteId}`, "GET");
+    assert.equal(response.status, 403);
+  });
+});
+
 test("emission rejects an invalid bearer with HTTP 401 before reaching the protected operation", async () => {
   const auth = { async authenticate() { return { status: "invalid_token" }; } };
   const commercial = { async emitQuote() { assert.fail("an invalid token must never reach the emission repository"); } };

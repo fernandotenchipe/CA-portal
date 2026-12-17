@@ -6,7 +6,7 @@ import { usePortalAuth } from "@/components/portal-auth";
 import { Icon } from "@/components/icon";
 import { InventoryCaptureList } from "@/components/inventory-capture-list";
 import { addInventarioItem, ApiError, createInventarioHoja, getInventarioChecklists, type AceptacionHoja, type ChecklistVersion, type DocumentoCorto, type EstadoInventario, type InventarioHoja, type RecepcionHoja, updateInventarioItem, updateRecepcionHoja } from "@/lib/api";
-import { emptyRecepcionDraft, mapHojaError, toReceptionUpdatePayload, updateReceptionDraft, validateRecepcionDraft, type RecepcionDraft } from "@/lib/hojas-form";
+import { emptyRecepcionDraft, formatEstadoVehiculoObservaciones, mapHojaError, toReceptionUpdatePayload, updateReceptionDraft, validateRecepcionDraft, type RecepcionDraft } from "@/lib/hojas-form";
 import { countCapturedInventoryItems, draftFromInventoryItem, draftsFromInventory, getDirtyInventoryChanges, orderInventoryItems, patchInventoryDraft, saveInventoryChanges } from "@/lib/inventario-form";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import { EvidencePanel } from "./evidence-panel";
@@ -25,8 +25,7 @@ function draftFromReception(reception: RecepcionHoja | null | undefined): Recepc
     vendedor: reception?.vendedor ?? "",
     tipo_combustible: reception?.tipo_combustible ?? "",
     nivel_combustible_porcentaje: reception?.nivel_combustible_porcentaje == null ? "" : String(reception.nivel_combustible_porcentaje),
-    condiciones_ingreso: reception?.condiciones_ingreso ?? "",
-    observaciones: reception?.observaciones_recepcion ?? "",
+    estado_vehiculo_observaciones: formatEstadoVehiculoObservaciones(reception?.condiciones_ingreso, reception?.observaciones_recepcion),
     recibido_por: reception?.recibido_por_nombre ?? "",
   };
 }
@@ -56,6 +55,7 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
   const editable = canEdit && !closed;
   const [reception, setReception] = useState<RecepcionHoja | null>(documento.recepcion ?? null);
   const [receptionDraft, setReceptionDraft] = useState(() => draftFromReception(documento.recepcion));
+  const [editingReception, setEditingReception] = useState(false);
   const [checklists, setChecklists] = useState<ChecklistVersion[]>([]);
   const [checklistError, setChecklistError] = useState("");
   const [checklistLoading, setChecklistLoading] = useState(true);
@@ -149,14 +149,16 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
     const invalidFuel = validateRecepcionDraft(receptionDraft);
     setFuelError(invalidFuel ?? ""); setReceptionError(""); setOperationError("");
     if (invalidFuel) return;
-    const payload = toReceptionUpdatePayload(receptionDraft, reception);
-    if (!Object.keys(payload).length) { setSuccess("La recepción ya está actualizada."); return; }
+    let payload;
+    try { payload = toReceptionUpdatePayload(receptionDraft, reception); }
+    catch (cause) { setReceptionError(cause instanceof Error ? cause.message : "Revisa el estado del vehículo antes de guardar."); return; }
+    if (!Object.keys(payload).length) { setEditingReception(false); setSuccess("La recepción ya está actualizada."); return; }
     if (inFlight.current.has("reception")) return;
     inFlight.current.add("reception"); setSavingReception(true);
     try {
       const token = await accessToken();
       const saved = await updateRecepcionHoja({ accessToken: token, documentoId: documento.id, payload });
-      setReception(saved); setReceptionDraft(draftFromReception(saved)); setSuccess("Los datos de recepción se guardaron."); onChanged();
+      setReception(saved); setReceptionDraft(draftFromReception(saved)); setEditingReception(false); setSuccess("Los datos de recepción se guardaron."); onChanged();
     } catch (cause) {
       const mapped = readableError(cause); setReceptionError(mapped.message);
       if (mapped.status === 401) { await signOut(); router.replace("/login"); }
@@ -223,7 +225,7 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
   }
 
   const generalValues: Array<[string, string | number | null | undefined]> = [
-    ["Folio físico", documento.folio_fisico], ["Fecha de la hoja", documento.fecha_documento],
+    ["Folio", documento.folio_fisico], ["Fecha de ingreso", documento.fecha_documento],
     ["Agencia", snapshot?.agencia], ["Vendedor", snapshot?.vendedor], ["Cliente al recibir", snapshot?.cliente_nombre_snapshot],
     ["Teléfono al recibir", snapshot?.cliente_telefono_snapshot], ["Correo al recibir", snapshot?.cliente_correo_snapshot],
   ];
@@ -235,41 +237,40 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
   return <div className="hoja-fisica-stack">
     <section aria-labelledby="general-title" className="panel hoja-physical-panel">
       <div className="panel-header"><div><p className="page-eyebrow">A · Hoja de Ingreso</p><h2 id="general-title">Información general</h2><p>Identificación del ingreso y datos guardados al momento de la recepción.</p></div></div>
-      {!snapshot && <div className="hoja-history-note"><Icon name="info" size={16} /><span>Esta hoja no tiene snapshots de recepción. Los datos históricos no se completan con los maestros actuales.</span></div>}
+      {!snapshot && <div className="hoja-history-note"><Icon name="info" size={16} /><span>No hay datos de recepción guardados en esta Hoja.</span></div>}
       <dl className="hoja-snapshot-grid">{generalValues.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>)}<div><dt>Persona que recibió</dt><dd>{display(snapshot?.recibido_por_nombre)}</dd></div></dl>
     </section>
 
     <section aria-labelledby="vehicle-title" className="panel hoja-physical-panel">
-      <div className="panel-header"><div><p className="page-eyebrow">B · Identificación</p><h2 id="vehicle-title">Datos del camión</h2><p>Snapshot del vehículo correspondiente a esta Hoja de Ingreso.</p></div></div>
+      <div className="panel-header"><div><p className="page-eyebrow">B · Vehículo</p><h2 id="vehicle-title">Datos del camión</h2><p>Información del vehículo registrada al recibirlo.</p></div></div>
       <dl className="hoja-snapshot-grid">{vehicleValues.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{display(value)}</dd></div>)}</dl>
     </section>
     {children}
 
     <section aria-labelledby="recepcion-title" className="panel hoja-physical-panel">
-      <div className="panel-header"><div><p className="page-eyebrow">D · Ingreso</p><h2 id="recepcion-title">Recepción del vehículo</h2><p>Condiciones y combustible capturados para esta recepción.</p></div><span className={`status-pill ${closed ? "hoja-state is-done" : "hoja-state is-progress"}`}><i className="status-dot" />{closed ? "Solo lectura" : "Recepción"}</span></div>
-      {!snapshot && <div className="hoja-history-note"><Icon name="info" size={16} /><span>Esta hoja anterior no tiene recepción histórica registrada. Al capturar datos ahora, el backend creará sus snapshots con los maestros actuales; no se presentarán como datos originales.</span></div>}
-      <form className="hoja-physical-form" onSubmit={(event) => void saveReception(event)}>
-        <div className="hoja-section-heading"><span>Datos capturados en recepción</span><small>{closed ? "Bloqueados al cerrar la hoja" : "Opcionales"}</small></div>
+      <div className="panel-header"><div><p className="page-eyebrow">D · Recepción</p><h2 id="recepcion-title">Recepción del vehículo</h2></div><div className="hoja-panel-actions"><span className={`status-pill ${closed ? "hoja-state is-done" : "hoja-state is-progress"}`}><i className="status-dot" />{closed ? "Solo lectura" : snapshot ? "Capturada" : "Sin capturar"}</span>{editable && !editingReception && <button className="button-secondary" onClick={() => { setReceptionDraft(draftFromReception(reception)); setEditingReception(true); setReceptionError(""); setSuccess(""); }} type="button">Editar recepción</button>}</div></div>
+      {!snapshot && <div className="hoja-history-note"><Icon name="info" size={16} /><span>No se capturaron datos de recepción originalmente. Al guardarlos ahora quedarán asociados a esta Hoja.</span></div>}
+      {!editingReception ? <dl className="hoja-snapshot-grid hoja-reception-summary">{([ ["Agencia", snapshot?.agencia], ["Vendedor", snapshot?.vendedor], ["Tipo de combustible", snapshot?.tipo_combustible], ["Nivel de combustible", snapshot?.nivel_combustible_porcentaje == null ? null : `${snapshot.nivel_combustible_porcentaje}%`], ["Persona que recibe", snapshot?.recibido_por_nombre], ["Estado del vehículo y observaciones", formatEstadoVehiculoObservaciones(snapshot?.condiciones_ingreso, snapshot?.observaciones_recepcion) || null]] as Array<[string, string | number | null | undefined]>).map(([label, value]) => <div key={label}><dt>{label}</dt><dd className={label === "Estado del vehículo y observaciones" ? "is-multiline" : ""}>{display(value)}</dd></div>)}</dl> : <form className="hoja-physical-form" onSubmit={(event) => void saveReception(event)}>
+        <div className="hoja-section-heading"><span>Datos de recepción</span><small>Campos opcionales</small></div>
         <div className="cliente-form-fields hoja-form-fields hoja-reception-fields">
           <div className="cliente-form-field"><label htmlFor="recepcion-agencia">Agencia</label><input disabled={!editable || savingReception} id="recepcion-agencia" onChange={(event) => updateReceptionField(event, "agencia")} value={receptionDraft.agencia} /></div>
           <div className="cliente-form-field"><label htmlFor="recepcion-vendedor">Vendedor</label><input disabled={!editable || savingReception} id="recepcion-vendedor" onChange={(event) => updateReceptionField(event, "vendedor")} value={receptionDraft.vendedor} /></div>
           <div className="cliente-form-field"><label htmlFor="recepcion-combustible">Tipo de combustible</label><input disabled={!editable || savingReception} id="recepcion-combustible" onChange={(event) => updateReceptionField(event, "tipo_combustible")} value={receptionDraft.tipo_combustible} /></div>
           <div className="cliente-form-field"><label htmlFor="recepcion-nivel">Nivel de combustible <span className="field-hint-inline">0–100%</span></label><div className="hoja-percent-input"><input aria-invalid={Boolean(fuelError)} disabled={!editable || savingReception} id="recepcion-nivel" max="100" min="0" onChange={(event) => updateReceptionField(event, "nivel_combustible_porcentaje")} step="1" type="number" value={receptionDraft.nivel_combustible_porcentaje} /><span>%</span></div>{fuelError && <small className="field-error">{fuelError}</small>}</div>
-          <div className="cliente-form-field hoja-wide"><label htmlFor="recepcion-condiciones">Condiciones de ingreso</label><textarea disabled={!editable || savingReception} id="recepcion-condiciones" onChange={(event) => updateReceptionField(event, "condiciones_ingreso")} rows={2} value={receptionDraft.condiciones_ingreso} /></div>
           <div className="cliente-form-field"><label htmlFor="recepcion-persona">Persona que recibe</label><input disabled={!editable || savingReception} id="recepcion-persona" onChange={(event) => updateReceptionField(event, "recibido_por")} value={receptionDraft.recibido_por} /></div>
-          <div className="cliente-form-field hoja-wide"><label htmlFor="recepcion-observaciones">Observaciones de recepción</label><textarea disabled={!editable || savingReception} id="recepcion-observaciones" onChange={(event) => updateReceptionField(event, "observaciones")} rows={2} value={receptionDraft.observaciones} /></div>
+          <div className="cliente-form-field hoja-wide"><label htmlFor="recepcion-estado-vehiculo">Estado del vehículo y observaciones</label><textarea disabled={!editable || savingReception} id="recepcion-estado-vehiculo" onChange={(event) => updateReceptionField(event, "estado_vehiculo_observaciones")} placeholder="Golpes, rayones, daños existentes o incidencias durante la recepción" rows={3} value={receptionDraft.estado_vehiculo_observaciones} /></div>
         </div>
         {receptionError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{receptionError}</p></div>}
-        {editable && <div className="hoja-inline-actions"><button className="button-primary" disabled={savingReception} type="submit">{savingReception ? "Guardando recepción…" : "Guardar recepción"}</button></div>}
-      </form>
+        {editable && <div className="hoja-inline-actions"><button className="button-secondary" disabled={savingReception} onClick={() => { setReceptionDraft(draftFromReception(reception)); setEditingReception(false); setReceptionError(""); }} type="button">Cancelar</button><button className="button-primary" disabled={savingReception} type="submit">{savingReception ? "Guardando…" : "Guardar recepción"}</button></div>}
+      </form>}
     </section>
 
     <section aria-labelledby="inventory-title" className="panel hoja-physical-panel">
-      <div className="panel-header"><div><p className="page-eyebrow">E · Checklist versionado</p><h2 id="inventory-title">Inventario de accesorios</h2><p>“Sin capturar” conserva el valor desconocido; no equivale a ausente.</p></div><span className="status-pill">{inventory ? `${countCapturedInventoryItems(inventoryElements)} de ${inventoryElements.length} capturados` : "No iniciado"}</span></div>
+      <div className="panel-header"><div><p className="page-eyebrow">E · Inventario</p><h2 id="inventory-title">Inventario de accesorios</h2><p>“Sin capturar” conserva el valor desconocido; no equivale a ausente.</p></div><span className="status-pill">{inventory ? `${countCapturedInventoryItems(inventoryElements)} de ${inventoryElements.length} capturados` : "No iniciado"}</span></div>
       {checklistError && <div className="form-error-banner" role="alert"><Icon name="info" size={16} /><p>{checklistError}</p></div>}
       {!inventory && (checklistLoading ? <p className="hoja-muted-line">Consultando plantillas publicadas…</p> : checklistError ? <p className="hoja-muted-line">No se pudo confirmar si hay plantillas disponibles. El inventario no se inicializó.</p> : checklists.length ? <div className="hoja-start-inventory"><label className="cliente-form-field" htmlFor="inventory-version"><span>Plantilla</span><select disabled={!editable || savingInventory} id="inventory-version" onChange={(event) => setSelectedVersion(event.currentTarget.value)} value={selectedVersion}><option value="">Selecciona una plantilla</option>{checklists.map((row) => <option key={row.id} value={row.id}>{row.nombre}</option>)}</select></label><button className="button-primary" disabled={!editable || !selectedVersion || savingInventory} onClick={() => void startInventory()} type="button">{savingInventory ? "Inicializando…" : "Iniciar inventario"}</button></div> : <div className="hoja-empty-notice"><Icon name="clipboard" size={19} /><div><strong>No hay plantillas publicadas</strong><p>El inventario podrá iniciarse cuando el checklist aprobado esté disponible. No se muestran accesorios inventados.</p></div></div>)}
       {inventory && <>
-        <p className="hoja-inventory-version">Versión utilizada: <strong>{checklist ? checklist.nombre : "Versión histórica no disponible"}</strong></p>
+        <p className="hoja-inventory-version">Plantilla: <strong>{checklist ? checklist.nombre : "No disponible"}</strong></p>
         {checklistLoading && !checklist && <p className="hoja-muted-line">Cargando el orden oficial de la plantilla…</p>}
         {!checklistLoading && checklistError && <p className="hoja-inventory-warning">No se pudo cargar el orden de la plantilla; se conserva el orden recibido por la API.</p>}
         {editable && <div className="hoja-inventory-toolbar"><div aria-live="polite">{inventoryProgress ? `Guardando ${inventoryProgress.completed} de ${inventoryProgress.total}…` : inventoryChanges.length ? `${inventoryChanges.length} elemento${inventoryChanges.length === 1 ? "" : "s"} con cambios pendientes` : "Sin cambios pendientes"}</div><button className="button-primary" disabled={!inventoryChanges.length || savingInventory} onClick={() => void saveInventoryBatch()} type="button">{savingInventory ? "Guardando inventario…" : "Guardar inventario"}</button></div>}
@@ -291,15 +292,14 @@ export function HojaFisicaPanel({ documento, canEdit, onChanged, children, onInv
       </>}
     </section>
 
+    <EvidencePanel canEdit={canEdit} closed={closed} documentoId={documento.id} initialEvidence={evidence} key={documento.id} onChanged={onChanged} />
+
     <section aria-labelledby="delivery-title" className="panel hoja-physical-panel">
-      <div className="panel-header"><div><p className="page-eyebrow">F · Cierre</p><h2 id="delivery-title">Cierre y entrega</h2><p>La fecha de finalización la registra PostgreSQL. Los datos de entrega son opcionales.</p></div><span className={`status-pill ${closed ? "hoja-state is-done" : "hoja-state is-progress"}`}><i className="status-dot" />{closed ? "Finalizada" : "Pendiente"}</span></div>
-      <dl className="hoja-delivery-summary"><div><dt>Persona que entrega</dt><dd>{display(snapshot?.persona_entrega_nombre)}</dd></div><div><dt>Persona que recibe el vehículo</dt><dd>{display(snapshot?.persona_recibe_vehiculo_nombre)}</dd></div><div><dt>Fecha y hora de finalización</dt><dd>{documento.finalizado_en ? new Date(documento.finalizado_en).toLocaleString("es-MX") : "Sin finalizar"}</dd></div><div className="delivery-notes"><dt>Observaciones de entrega</dt><dd>{display(snapshot?.observaciones_entrega)}</dd></div></dl>
+      <div className="panel-header"><div><p className="page-eyebrow">G · Entrega</p><h2 id="delivery-title">Entrega del vehículo</h2><p>La fecha y el usuario que registran la entrega quedan guardados automáticamente.</p></div><span className={`status-pill ${closed ? "hoja-state is-done" : "hoja-state is-progress"}`}><i className="status-dot" />{closed ? "Registrada" : "Pendiente"}</span></div>
+      <dl className="hoja-delivery-summary"><div><dt>Persona que entrega</dt><dd>{display(snapshot?.persona_entrega_nombre)}</dd></div><div><dt>Persona que recibe el vehículo</dt><dd>{display(snapshot?.persona_recibe_vehiculo_nombre)}</dd></div><div><dt>Fecha y hora de entrega</dt><dd>{documento.finalizado_en ? new Date(documento.finalizado_en).toLocaleString("es-MX") : "Sin registrar"}</dd></div><div className="delivery-notes"><dt>Observaciones de entrega</dt><dd>{display(snapshot?.observaciones_entrega)}</dd></div></dl>
     </section>
 
-    <section className="hoja-acceptance-evidence-grid">
-      <article aria-labelledby="acceptance-title" className="panel hoja-physical-panel"><div className="panel-header"><div><p className="page-eyebrow">Historial</p><h2 id="acceptance-title">Aceptaciones</h2></div><span className="status-pill">{acceptances.length}</span></div>{acceptances.length ? <ul className="hoja-history-list">{acceptances.map((row: AceptacionHoja) => <li key={row.id}><strong>{row.version_texto}</strong><span>{row.aceptante_nombre || "Aceptante sin nombre"} · {new Date(row.aceptado_en).toLocaleString("es-MX")}</span><p>{row.texto_aceptado}</p>{row.firma_archivo_id && <small>Firma vinculada · {row.firma_archivo_id}</small>}</li>)}</ul> : <div className="hoja-empty-notice"><Icon name="check" size={18} /><div><strong>Sin aceptaciones registradas</strong><p>No se agrega texto legal ni se requiere aceptación para finalizar.</p></div></div>}</article>
-      <EvidencePanel canEdit={canEdit} closed={closed} documentoId={documento.id} initialEvidence={evidence} key={documento.id} onChanged={onChanged} />
-    </section>
+    {acceptances.length > 0 && <details className="hoja-acceptance-history"><summary>Historial de aceptación de condiciones de ingreso ({acceptances.length})</summary><ul className="hoja-history-list">{acceptances.map((row: AceptacionHoja) => <li key={row.id}><strong>{row.version_texto}</strong><span>{row.aceptante_nombre || "Aceptante sin nombre"} · {new Date(row.aceptado_en).toLocaleString("es-MX")}</span><p>{row.texto_aceptado}</p>{row.firma_archivo_id && <small>Firma adjunta</small>}</li>)}</ul></details>}
 
     {(operationError || success) && <div className={operationError ? "form-error-banner" : "callout success-callout"} role={operationError ? "alert" : "status"}><Icon name={operationError ? "info" : "check"} size={16} /><p>{operationError || success}</p></div>}
   </div>;

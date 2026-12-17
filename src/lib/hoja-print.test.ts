@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChecklistVersion, DocumentoCorto, Trabajo } from "./api.ts";
 import { buildHojaPrintData } from "./hoja-print.ts";
+import type { TrabajoCotizadoAutorizado } from "./cotizaciones-flexibles.ts";
 
 const documento: DocumentoCorto = {
   id: "hoja-1", folio_fisico: "CA-10", folio_fisico_normalizado: "CA-10", unidad_id: "unidad-1", cliente_id: "cliente-1",
@@ -15,6 +16,26 @@ test("imprime la solicitud sin presentar maestros actuales como snapshots histó
   assert.equal(data.solicitud, "Solicitud original");
   assert.equal(data.general.cliente, null);
   assert.equal(data.camion.serie, null);
+});
+
+test("imprime los servicios solicitados y conserva juntas las notas históricas de recepción", () => {
+  const withHistory: DocumentoCorto = {
+    ...documento,
+    tipos_servicio: ["fabricacion_nueva", "reparacion"],
+    recepcion: {
+      agencia: "Agencia", vendedor: "Vendedor", tipo_combustible: null, nivel_combustible_porcentaje: null,
+      condiciones_ingreso: "Golpe en puerta", observaciones_recepcion: "Rayón lateral", recibido_por_nombre: null,
+      cliente_nombre_snapshot: null, cliente_telefono_snapshot: null, cliente_correo_snapshot: null, tipo_camion_snapshot: null,
+      marca_snapshot: null, modelo_snapshot: null, anio_snapshot: null, numero_serie_snapshot: null, placas_snapshot: null,
+      color_snapshot: null, chasis_snapshot: null, persona_entrega_nombre: null, persona_recibe_vehiculo_nombre: null,
+      fecha_hora_entrega_efectiva: null, observaciones_entrega: null,
+    },
+  };
+  const data = buildHojaPrintData(withHistory, []);
+  assert.deepEqual(data.servicios, ["Fabricación nueva", "Reparación"]);
+  assert.equal(data.recepcion.estadoVehiculoObservaciones, "Golpe en puerta\nRayón lateral");
+  assert.equal(data.recepcion.condiciones, "Golpe en puerta");
+  assert.equal(data.recepcion.observaciones, "Rayón lateral");
 });
 
 test("conserva los datos capturados y el estado no capturado del inventario", () => {
@@ -69,8 +90,19 @@ test("imprime los accesorios en orden publicado, con estados legibles y sin iden
   assert.equal("evidencias" in data, false);
 });
 
-test("conserva los importes y observaciones de cada trabajo para impresión", () => {
+test("imprime indicaciones operativas sin datos de precio o importe", () => {
   const work: Trabajo = { id: "work-1", documento_corto_id: documento.id, numero_orden: 2, descripcion: "Trabajo largo", estado: "finalizado", finalizado_en: "2026-11-30T12:00:00Z", cantidad: "2.500", unidad_medida: "piezas", precio_unitario: "120.00", importe: "300.00", observaciones: "Detalle del trabajo", creado_en: "2026-11-30T10:00:00Z", actualizado_en: "2026-11-30T12:00:00Z" };
   const data = buildHojaPrintData(documento, [work]);
-  assert.deepEqual(data.trabajos[0], { numero: 2, descripcion: "Trabajo largo", cantidad: "2.500", unidadMedida: "piezas", precioUnitario: "120.00", importe: "300.00", observaciones: "Detalle del trabajo", estado: "Finalizado" });
+  assert.deepEqual(data.trabajos[0], { numero: 2, descripcion: "Trabajo largo", cantidad: "2.500", unidadMedida: "piezas", observaciones: "Detalle del trabajo", estado: "Finalizado" });
+  assert.equal(JSON.stringify(data).includes("120.00"), false);
+  assert.equal(JSON.stringify(data).includes("300.00"), false);
+});
+
+test("incluye cotizaciones aceptadas como referencia operativa sin duplicarlas ni exponer importes", () => {
+  const quoteWork: TrabajoCotizadoAutorizado = { folioCotizacion: "COT-000001", revision: 1, descripcion: "Instalar estribo", cantidad: "1", modalidad: "FIJO", estado: "Autorizado" };
+  const data = buildHojaPrintData(documento, [], null, [quoteWork]);
+  assert.deepEqual(data.trabajosCotizados, [quoteWork]);
+  assert.equal(data.trabajos.length, 0);
+  assert.equal(JSON.stringify(data).includes("total_bruto"), false);
+  assert.equal(JSON.stringify(data).includes("precio"), false);
 });

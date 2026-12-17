@@ -17,7 +17,8 @@
     "test:storage-smoke": "node --experimental-strip-types src/lib/storage-smoke.test.ts",
     "test:evidencias": "node --experimental-strip-types src/lib/evidencias.test.ts",
     "test:fabricacion": "node --experimental-strip-types src/lib/fabricacion.test.ts",
-    "test:cotizaciones": "node --experimental-strip-types src/lib/cotizaciones-flexibles.test.ts"
+    "test:cotizaciones": "node --experimental-strip-types src/lib/cotizaciones-flexibles.test.ts",
+    "test:cotizacion-pdf": "node --experimental-strip-types src/lib/cotizacion-pdf.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",

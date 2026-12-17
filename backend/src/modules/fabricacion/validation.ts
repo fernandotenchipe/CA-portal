@@ -2,6 +2,7 @@ import { HttpError } from "../../errors.js";
 import { validateUuid } from "../../validations/index.js";
 
 export type FabricationStatus = "en_construccion" | "finalizado";
+export type FabricationLinkFilter = "vinculada" | "pendiente";
 export type ServiceType = "fabricacion_nueva" | "reparacion" | "modificacion";
 export type JsonObject = Record<string, unknown>;
 
@@ -44,6 +45,7 @@ export interface FabricationListFilters {
   q: string | null;
   estado: FabricationStatus | null;
   cancelada: boolean | null;
+  vinculacion: FabricationLinkFilter | null;
   limit: number;
   offset: number;
 }
@@ -63,16 +65,29 @@ export function parseFabricationListQuery(params: URLSearchParams): FabricationL
   if (rawCanceled !== null && rawCanceled !== "true" && rawCanceled !== "false") {
     throw new HttpError(400, "cancelada debe ser true o false.", "invalid_canceled_filter");
   }
+  const rawLink = params.get("vinculacion");
+  if (rawLink !== null && rawLink !== "vinculada" && rawLink !== "pendiente") {
+    throw new HttpError(400, "vinculacion debe ser vinculada o pendiente.", "invalid_link_filter");
+  }
   const q = params.get("q")?.trim() ?? "";
   if (q.length > 120) throw new HttpError(400, "q no puede exceder 120 caracteres.", "invalid_search");
-  return { q: q || null, estado: rawState, cancelada: rawCanceled === null ? null : rawCanceled === "true", limit, offset };
+  return { q: q || null, estado: rawState, cancelada: rawCanceled === null ? null : rawCanceled === "true", vinculacion: rawLink, limit, offset };
 }
 
-export function validateCreateOrder(value: unknown): { documento_corto_id: string } {
+export function validateCreateOrder(value: unknown): { documento_corto_id?: string; solicitud_id?: string } {
   const input = object(value, "cuerpo");
-  allowKeys(input, ["documento_corto_id"]);
-  if (!Object.hasOwn(input, "documento_corto_id")) throw new HttpError(422, "documento_corto_id es obligatorio.", "required_field");
-  return { documento_corto_id: validateUuid(String(input.documento_corto_id), "documento_corto_id") };
+  allowKeys(input, ["documento_corto_id", "solicitud_id"]);
+  if (input.documento_corto_id != null && input.solicitud_id != null) {
+    throw new HttpError(422, "Envía documento_corto_id para crear desde una Hoja o solicitud_id para crear sin Hoja, pero no ambos.", "ambiguous_creation_identifiers");
+  }
+  if (input.documento_corto_id != null) return { documento_corto_id: validateUuid(String(input.documento_corto_id), "documento_corto_id") };
+  if (input.solicitud_id == null) throw new HttpError(422, "solicitud_id es obligatorio para crear una Orden sin Hoja.", "required_field");
+  return { solicitud_id: validateUuid(String(input.solicitud_id), "solicitud_id") };
+}
+
+export function validateLinkOrder(value: unknown): { documento_corto_id: string; revision_borrador: number } {
+  const input = object(value, "cuerpo"); allowKeys(input, ["documento_corto_id", "revision_borrador"]);
+  return { documento_corto_id: validateUuid(String(input.documento_corto_id), "documento_corto_id"), revision_borrador: revision(input.revision_borrador) };
 }
 
 export function validateServiceTypes(value: unknown): ServiceType[] {
