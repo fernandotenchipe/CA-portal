@@ -11,7 +11,7 @@ export function FabricationPrintView({ version }: { version: FabricationVersion 
 
   return <section aria-label="Documento de fabricación para impresión" className="fabrication-print-view">
     <header className="fabrication-print-header">
-      <div><p>Carrocerías Aguirre</p><span>Orden de Fabricación</span></div>
+      <div className="fabrication-print-brand"><img alt="" src="/carrocerias-aguirre-logo.png" /><span>Orden de Fabricación</span></div>
       <h1>{document.folio}</h1>
       <div><strong>Versión vigente V{document.version}</strong><span>{dateLabel(document.fecha)}</span></div>
     </header>

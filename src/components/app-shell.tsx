@@ -58,8 +58,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {mobileOpen && <button aria-label="Cerrar menú" className="mobile-overlay" onClick={() => setMobileOpen(false)} />}
         <aside className={`sidebar${mobileOpen ? " open" : ""}`}>
           <Link className="sidebar-brand" href="/dashboard">
-            <span className="brand-mark"><Icon name="factory" size={21} strokeWidth={1.8} /></span>
-            <span className="brand-copy"><strong>Carrocerías Aguirre</strong><span>Portal de operación</span></span>
+            <img alt="Carrocerías Aguirre" className="brand-logo sidebar-logo" src="/carrocerias-aguirre-logo-tight.png" />
           </Link>
           <div className="sidebar-rule" />
           <nav aria-label="Navegación principal">
