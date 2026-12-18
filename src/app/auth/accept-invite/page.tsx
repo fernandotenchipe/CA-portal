@@ -117,12 +117,10 @@ export default function AcceptInvitePage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10">
-      <section className="w-full max-w-md rounded-xl bg-white p-8 shadow-sm">
-        <p className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">
-          Carrocerías Aguirre
-        </p>
-        <h1 className="mb-6 text-2xl font-semibold text-slate-900">
+    <main className="auth-setup-page">
+      <section className="auth-setup-card">
+        <div className="auth-setup-brand"><img alt="Carrocerías Aguirre" src="/carrocerias-aguirre-logo.png" /></div>
+        <h1 className="auth-setup-title">
           {linkType === "recovery"
             ? "Restablecer contraseña"
             : linkType === "invite"
@@ -135,17 +133,17 @@ export default function AcceptInvitePage() {
         {state === "checking" && <p role="status">Validando invitación…</p>}
 
         {state === "ready" || state === "saving" ? (
-          <form className="space-y-4" onSubmit={handleSubmit}>
-            <p className="text-sm text-slate-600">
+          <form className="auth-setup-form" onSubmit={handleSubmit}>
+            <p className="auth-setup-description">
               {linkType === "recovery"
                 ? "Establece una contraseña nueva para tu cuenta."
                 : "Establece una contraseña para completar la activación de tu cuenta."}
             </p>
             <div>
-              <label className="mb-1 block text-sm font-medium" htmlFor="password">Nueva contraseña</label>
+              <label htmlFor="password">Nueva contraseña</label>
               <input
                 autoComplete="new-password"
-                className="w-full rounded-md border border-slate-300 px-3 py-2"
+                className="auth-setup-field"
                 id="password"
                 minLength={8}
                 onChange={(event) => setPassword(event.target.value)}
@@ -155,10 +153,10 @@ export default function AcceptInvitePage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium" htmlFor="confirm-password">Confirmar contraseña</label>
+              <label htmlFor="confirm-password">Confirmar contraseña</label>
               <input
                 autoComplete="new-password"
-                className="w-full rounded-md border border-slate-300 px-3 py-2"
+                className="auth-setup-field"
                 id="confirm-password"
                 minLength={8}
                 onChange={(event) => setConfirmPassword(event.target.value)}
@@ -167,9 +165,9 @@ export default function AcceptInvitePage() {
                 value={confirmPassword}
               />
             </div>
-            {message && <p className="text-sm text-red-700" role="alert">{message}</p>}
+            {message && <p className="auth-setup-error" role="alert">{message}</p>}
             <button
-              className="w-full rounded-md bg-slate-900 px-4 py-2 font-medium text-white disabled:opacity-60"
+              className="auth-setup-submit"
               disabled={state === "saving"}
               type="submit"
             >
@@ -179,14 +177,14 @@ export default function AcceptInvitePage() {
         ) : null}
 
         {state === "complete" && (
-          <p className="text-sm text-green-800" role="status">
+          <p className="auth-setup-success" role="status">
             {linkType === "recovery"
               ? "Tu contraseña fue restablecida correctamente."
               : "Tu contraseña quedó configurada. La invitación fue aceptada."}
           </p>
         )}
 
-        {state === "error" && <p className="text-sm text-red-700" role="alert">{message}</p>}
+        {state === "error" && <p className="auth-setup-error" role="alert">{message}</p>}
       </section>
     </main>
   );

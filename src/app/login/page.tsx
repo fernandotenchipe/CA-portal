@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { ApiError, verifyAccessToken } from "@/lib/api";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
-import { Icon } from "@/components/icon";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -75,22 +74,16 @@ export default function LoginPage() {
   return (
     <main className="login-page">
       <section className="login-brand-panel">
-        <Link className="login-brand" href="/">
-          <span className="brand-mark"><Icon name="factory" size={22} /></span>
-          <span className="brand-copy"><strong>Carrocerías Aguirre</strong><span>Portal de operación</span></span>
-        </Link>
-        <div className="login-story">
-          <p className="page-eyebrow">Sistema interno</p>
-          <h1>El trabajo del taller, en un solo lugar.</h1>
-          <p>Un espacio de trabajo para dar seguimiento a clientes, unidades, servicios y fabricación.</p>
-          <div aria-hidden="true" className="login-decoration"><i /><i /><i /></div>
+        <div className="login-brand-content">
+          <Link aria-label="Carrocerías Aguirre" className="login-brand" href="/">
+            <img alt="Carrocerías Aguirre" className="brand-logo" src="/carrocerias-aguirre-logo-tight.png" />
+          </Link>
+          <div className="login-story"><h1>Portal de operación</h1></div>
         </div>
-        <span className="login-foot">Acceso exclusivo para personal autorizado</span>
       </section>
 
       <section className="login-form-side">
         <div className="login-card">
-          <p className="page-eyebrow">Acceso seguro</p>
           <h2>{mode === "recovery" ? "Recuperar acceso" : "Iniciar sesión"}</h2>
           <p className="login-subtitle">{mode === "recovery" ? "Te enviaremos un enlace seguro para cambiar tu contraseña." : "Ingresa con las credenciales de tu cuenta del portal."}</p>
 
@@ -112,7 +105,6 @@ export default function LoginPage() {
             <button className="login-submit" disabled={busy} type="submit">{busy ? "Procesando…" : mode === "recovery" ? "Enviar enlace de recuperación" : "Entrar al portal"}</button>
           </form>
           {mode === "recovery" && <div style={{ marginTop: 15, textAlign: "center" }}><button className="text-link" onClick={() => { setMode("login"); setMessage(""); setSuccess(""); }} type="button">Volver al inicio de sesión</button></div>}
-          <div className="login-bottom">El acceso requiere una cuenta activa y un perfil autorizado.<br />Si necesitas ayuda, contacta a Administración.</div>
         </div>
       </section>
     </main>

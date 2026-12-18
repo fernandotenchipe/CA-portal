@@ -42,6 +42,17 @@ function quote(revisions: CotizacionRevision[], concepts: CotizacionConcepto[] =
 }
 
 describe("documento PDF comercial de cotización", () => {
+  it("usa el logotipo original recortado con transparencia y la paleta corporativa en la vista impresa", () => {
+    const current = revision({ id: "revision", numero_revision: 1, estado: "EMITIDA" });
+    const html = renderCotizacionPdfHtml(buildCotizacionPdfDocument(quote([current]), current.id));
+    assert.match(html, /src="\/carrocerias-aguirre-logo\.png"/);
+    assert.match(html, /brand-logo-frame/);
+    assert.match(html, /--brand-primary:#173864/);
+    assert.match(html, /--brand-red:#e83639/);
+    assert.match(html, /border-bottom:2px solid var\(--brand-red\)/);
+    assert.doesNotMatch(html, /#333438|background:#333438/);
+  });
+
   it("usa snapshots de la revisión histórica seleccionada, no los valores vigentes de la cotización", () => {
     const old = revision({ id: "revision-old", numero_revision: 1, estado: "SUSTITUIDA", destinatario_nombre_snapshot: "Destinatario histórico", destinatario_empresa_snapshot: "Empresa anterior", numero_serie_snapshot: "SERIE-HISTORICA", marca_snapshot: "Marca anterior", modelo_snapshot: "Modelo anterior", anio_snapshot: 2018, emitida_en: "2026-12-01T16:00:00.000Z", vence_en: "2026-12-31T23:59:00.000Z", neto: "100", iva: "16", total_bruto: "116" });
     const current = revision({ id: "revision-current", numero_revision: 2, estado: "EMITIDA", destinatario_nombre_snapshot: "Destinatario actual", numero_serie_snapshot: "SERIE-ACTUAL", marca_snapshot: "Marca actual", neto: "900", iva: "144", total_bruto: "1044" });
